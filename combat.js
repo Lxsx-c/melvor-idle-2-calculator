@@ -238,12 +238,12 @@ function combatExperiencePlan(character, attributes, target, estimate, model, mo
   }
   const end = estimate.activeHours * 3600000;
   function firstReach(totalAt, remaining, end) {
-    if (!(end >= 0) || !Number.isFinite(end) || !(totalAt(end) >= remaining)) return null;
+    if (!(end >= 0) || !Number.isFinite(end) || end > Number.MAX_SAFE_INTEGER || !(totalAt(end) >= remaining)) return null;
     let low = 0;
     let high = Math.floor(end);
     if (totalAt(high) < remaining) return end;
     while (low < high) {
-      const middle = Math.floor((high + low) / 2);
+      const middle = low + Math.floor((high - low) / 2);
       if (totalAt(middle) >= remaining) high = middle;
       else low = middle + 1;
     }
@@ -285,19 +285,22 @@ function combatExperiencePlan(character, attributes, target, estimate, model, mo
 function forecastCombatExperience(target, items, options, goals, modifiers) {
   // Start with a finite projection, then extend it only as far as the selected goals need.
   let hours = 24;
-  while (true) {
+  for (let pass = 0; ; pass++) {
     const estimate = estimateCombat(target, items, { ...options, hours, cap: 0 });
     const plan = combatExperiencePlan(options.character, options.attributes, target, estimate, options.model, modifiers);
     if (estimate.limit) return { estimate, plan };
     const next = Math.max(hours, ...[...goals].map(([skill, remaining]) => plan.projectedTimeForGoal(skill, remaining) ?? 0));
-    if (next <= hours) return { estimate, plan };
-    hours = next + 1 / 3600000;
+    const expanded = next + 1 / 3600000;
+    if (next <= hours || !Number.isFinite(expanded) || expanded <= hours || pass >= 31) return { estimate, plan };
+    hours = expanded;
   }
 }
 
 function combatXpModifiers(model, catalogue) {
-  const bonuses = new Map();
+  const bonuses = new WeakMap();
+  const emptyActor = {};
   return (skill, actor, stats) => {
+    actor ??= emptyActor;
     if (!bonuses.has(actor)) {
       const gear = [...(actor?.combat?.equipment ?? []), ...(actor?.combat?.toolbelt ?? [])].map(row => row.id);
       const extras = gear.flatMap(id => model.items[id]?.xpModifiers ?? []);
@@ -311,7 +314,7 @@ function combatXpModifiers(model, catalogue) {
       }
       bonuses.set(actor, extras);
     }
-    return actionModifiers({ skill }, actor ?? {}, catalogue, bonuses.get(actor));
+    return actionModifiers({ skill }, actor, catalogue, bonuses.get(actor));
   };
 }
 

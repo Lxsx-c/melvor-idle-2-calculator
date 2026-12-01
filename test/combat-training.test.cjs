@@ -12,6 +12,35 @@ const { trainingEquipment, trainingRequirementsMet, trainingCraftRecipes, traini
   vm.runInContext('({ trainingEquipment, trainingRequirementsMet, trainingCraftRecipes, trainingCraftPlan, bestTrainingWithCrafts, stableCombatTraining })', context);
 const level = (skill, required, or = false) => ({ type: 'Level', skill, level: required, or });
 
+test('the estimates for other combat skills finish when the same character save changes mid-search', () => {
+  const scheduled = [];
+  const searched = [];
+  const source = fs.readFileSync(path.join(__dirname, '..', 'combat-training.js'), 'utf8');
+  const fixture = vm.createContext({ searched, setTimeout: run => scheduled.push(run), console,
+    performance: { now: () => 0 }, byId: () => ({ closest: () => null }), catalog: {}, combatView: {} });
+  vm.runInContext(source + `
+    combatTrainingPlans = function* (_, character, skill) {
+      searched.push([skill, character.stock.Food]);
+      yield;
+      return { result: null };
+    };
+    updateCombatTraining = () => {};
+    combatView.character = { characterId: 'same', combat: { equipment: [] }, stock: { Food: 50 } };
+    const goals = new Map([['Attack', { target: 2, remaining: 83 }], ['Strength', { target: 2, remaining: 83 }]]);
+    combatCardPlans(combatView.character, 'Defence', goals);
+    combatView.character = { ...combatView.character, stock: { Food: 49 } };
+    combatCardPlans(combatView.character, 'Defence', goals);
+  `, fixture);
+  assert.equal(scheduled.length, 1);
+  scheduled.shift()();
+  const showsFirstResult = vm.runInContext(`
+    combatCardPlans(combatView.character, 'Defence', goals).has('Attack')
+  `, fixture);
+  assert.equal(showsFirstResult, true);
+  scheduled.shift()();
+  assert.deepEqual(searched.map(row => Array.from(row)), [['Attack', 50], ['Strength', 49]]);
+});
+
 test('save refresh keeps a viable combat recommendation across near ties', () => {
   const previous = { goalHours: 65 / 60 };
   const nearTie = { goalHours: (64 + 32 / 60) / 60 };

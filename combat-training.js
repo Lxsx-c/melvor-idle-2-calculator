@@ -158,8 +158,8 @@ function initCombatTraining() {
 }
 
 function combatTrainingInputs(character) {
-  const { equipment, toolbelt, food, prayers, hitpoints, totals } = character.combat;
-  const combat = [equipment, toolbelt, food, prayers, hitpoints,
+  const { equipment, toolbelt, food, prayers, hitpoints, totals, stances, spell, imbuement, activeImbuement } = character.combat;
+  const combat = [equipment, toolbelt, food, prayers, hitpoints, stances, spell, imbuement, activeImbuement,
     combatTrainingEnemyGates.map(([id, count]) => (totals?.kills?.[id] ?? 0) >= count)];
   return [character.levels, character.stock, character.currencies, character.bonuses, character.excluded, character.equipped,
     character.purchases, character.ranks, character.unlockedPets, character.astrologyNodes, character.slayerTasks,
@@ -173,10 +173,10 @@ function combatTrainingProfileKey(character) {
 
 function combatTrainingCache(character) {
   const key = combatTrainingProfileKey(character);
-  if (combatCardTraining?.key !== key) {
-    const previous = combatCardTraining?.characterId === character.characterId ? combatCardTraining.results : new Map();
-    combatCardTraining = { key, characterId: character.characterId, results: new Map(previous) };
+  if (combatCardTraining?.characterId !== character.characterId) {
+    combatCardTraining = { characterId: character.characterId, results: new Map(), completed: 0 };
   }
+  combatCardTraining.key = key;
   return combatCardTraining;
 }
 
@@ -190,19 +190,23 @@ function combatCardPlans(character, selected, goals) {
     const cached = state.results.get(skill);
     if (cached?.level === goal.target) {
       const plan = recommendedCombatTraining(cached.summary, character, skill);
-      if (plan || cached.key === state.key) matches.set(skill, plan);
+      matches.set(skill, plan);
     }
     if (cached?.key !== state.key || cached.remaining !== goal.remaining) waiting.push([skill, goal]);
   }
-  if (state.job || combatTraining.pending || !waiting.length) return matches;
+  if (state.job || combatTraining.pending && !combatTraining.summary || !waiting.length) return matches;
 
-  const [skill, goal] = waiting[0];
+  // Give every skill a first result before refreshing cards calculated from an earlier save.
+  const [skill, goal] = waiting.find(([id, goal]) => state.results.get(id)?.level !== goal.target) ??
+    waiting.reduce((oldest, entry) => (state.results.get(entry[0])?.order ?? 0) <
+      (state.results.get(oldest[0])?.order ?? 0) ? entry : oldest);
   const cached = state.results.get(skill);
   const previous = cached?.level === goal.target ? cached.summary : null;
+  const key = state.key;
   const search = combatTrainingPlans(catalog, character, skill, goal.remaining, previous);
   state.job = true;
   function runBatch() {
-    if (combatCardTraining !== state || byId('combatXp').closest('[hidden]') || combatTraining.pending) {
+    if (combatCardTraining !== state || combatView.character?.characterId !== character.characterId || byId('combatXp').closest('[hidden]')) {
       state.job = false;
       return;
     }
@@ -220,9 +224,10 @@ function combatCardPlans(character, selected, goals) {
       }
       summary = step.value;
     } catch (error) {
+      summary = { failed: true, craftFailed: true };
       console.error(error);
     }
-    state.results.set(skill, { key: state.key, level: goal.target, remaining: goal.remaining, summary });
+    state.results.set(skill, { key, level: goal.target, remaining: goal.remaining, summary, order: ++state.completed });
     state.job = false;
     updateCombatTraining();
   }
@@ -266,6 +271,7 @@ function stableCombatTraining(candidate, previous) {
 
 function* combatTrainingPlans(catalogue, character, skill, remaining, previous) {
   const result = yield* combatTrainingSearch(catalogue, character, skill, remaining, { previous: previous?.result });
+  yield { result, stage: 'craft' };
   const craftResult = yield* combatTrainingSearch(catalogue, character, skill, remaining, {
     craft: true, previous: previous?.craftResult
   });
@@ -313,6 +319,7 @@ function updateCombatTraining() {
     const found = cached?.key === cache.key && cached.remaining === remaining ? cached.summary : null;
     const request = { scope, key, summary: found ?? previous, pending: !found };
     combatTraining = request;
+    const profileKey = cache.key;
     const search = !found && combatTrainingPlans(catalog, character, skill, remaining, previous);
     function runBatch() {
       if (combatTraining !== request || combatView?.character?.characterId !== character.characterId || selected.value !== skill) {
@@ -328,15 +335,20 @@ function updateCombatTraining() {
         do {
           step = search.next();
           if (step.done) break;
+          if (step.value) {
+            request.summary = { ...request.summary, result: step.value.result, failed: false, stage: step.value.stage };
+            updateCombatTraining();
+          }
         } while (performance.now() < until);
         if (!step.done) {
           setTimeout(runBatch, 0);
           return;
         }
         request.summary = step.value;
-        cache.results.set(skill, { key: cache.key, level, remaining, summary: step.value });
+        cache.results.set(skill, { key: profileKey, level, remaining, summary: step.value, order: ++cache.completed });
       } catch (error) {
-        request.summary = { failed: true, craftFailed: true };
+        request.summary = { ...request.summary, failed: !request.summary?.result, craftFailed: true, stage: undefined };
+        cache.results.set(skill, { key: profileKey, level, remaining, summary: request.summary, order: ++cache.completed });
         console.error(error);
       }
       request.pending = false;
@@ -351,7 +363,7 @@ function updateCombatTraining() {
   const prepared = available(current?.preparedResult);
   const ownedMessage = !current ? '正在比较可用配装和战斗目标…' : current.failed ? '暂时无法计算练级方案。' :
     !owned ? '当前存档没有估出可用的练级方案。请检查可穿戴装备、补给或屠杀任务。' : null;
-  const craftMessage = !current ? '正在比较当前等级可制造的装备…' : current.craftFailed ? '暂时无法计算练级方案。' :
+  const craftMessage = !current || current.stage === 'craft' && !current.craftResult ? '正在比较当前等级可制造的装备…' : current.craftFailed ? '暂时无法计算练级方案。' :
     !expanded ? '当前未找到可用的制造配装方案。' :
       expanded === owned ? '用已拥有的装备就能达到最佳收益，无需制作。' : null;
   renderTrainingPlan(result, status, owned, ownedMessage, character);
@@ -545,6 +557,7 @@ function renderCombatTraining(container, result, character) {
     children.push(create('p', t('已按期望值计入特殊攻击和区域效果。'), 'muted'));
   if (estimate.phases.some(phase => phase.attributes?.effectsPartial))
     children.push(create('p', t('部分复杂效果仍为近似估算。'), 'production-restriction'));
+  if (result.searchLimited) children.push(create('p', t('候选配装较多，已显示限时比较中通过验证的方案。'), 'muted'));
   if (preparation && !result.missingRunes?.length) children.push(create('p', t('先备齐材料并完成制作。制作时间不计入练级用时，弹药和符文仍按库存。'), 'muted'));
   syncTrainingChildren(container, children);
 }
@@ -749,40 +762,50 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
     return craft && !replenishRunes && !result?.preparation ? null : result;
   }
 
-  const seeds = [];
-  for (const weapon of options.get('Weapon') ?? []) {
-    const data = model.items[weapon.id].weapon;
-    if (!data) continue;
-    const type = baseCombatId(data.Type);
-    const ammo = trainingAmmoChoices(weapon, model, options);
-    const held = equip(original.equipment, 'Weapon', weapon);
-    if (!held) continue;
-    for (const stance of model.weaponTypes[type]?.stances ?? []) {
-      const attack = model.stances[stance];
-      const style = model.styles[attack?.style];
-      if (!style || (skill !== 'Slayer' && skill !== 'Prayer' && !(attack.xpPerDamage?.[skill] > 0))) continue;
-      const magic = style.UsesSpells;
-      if (replenishRunes && !magic) continue;
-      // A gear bonus can reduce a cast's rune cost. Check exact affordability with the candidate's stats.
-      const caster = { ...character, combat: { ...original, equipment: held } };
-      const availableCasts = magic ? casts.filter(([, spell]) =>
-        trainingRequirementsMet(spell.requirements, caster, attack.style, catalogue) &&
-        (replenishRunes || spell.runes.every(({ id }) => (character.stock[id] ?? 0) > 0))) : [[null]];
-      const alternate = trainingGearSeed(held, options, equip, attack, model);
-      const sameGear = alternate.length === held.length &&
-        alternate.every(row => held.some(saved => saved.slot === row.slot && saved.id === row.id));
-      for (const arrows of ammo) for (const [spell] of availableCasts) {
-        for (const armour of sameGear ? [held] : [held, alternate]) {
-          const equipment = equip(armour, 'Ammo', arrows);
-          if (!equipment) continue;
-          for (const active of prayers) for (const equippedFood of foodChoices) {
-            const imbuement = original.imbuement ?? original.activeImbuement;
-            const canImbue = !magic && spells[imbuement]?.effects?.length &&
-              trainingRequirementsMet(spells[imbuement].requirements, caster, attack.style, catalogue) &&
-              spells[imbuement].runes.every(({ id, quantity }) => (character.stock[id] ?? 0) >= quantity);
-            for (const selected of canImbue ? [null, imbuement] : [null]) {
-              seeds.push({ ...original, equipment, food: equippedFood, prayers: active, spell, imbuement: selected,
-                activeImbuement: null, stances: { ...original.stances, [type]: stance } });
+  const deadline = performance.now() + 8000;
+  let limited = false;
+  const inTime = () => {
+    if (performance.now() < deadline) return true;
+    limited = true;
+    return false;
+  };
+  function* seeds() {
+    const currentWeapon = original.equipment.find(item => item.slot === 'Weapon')?.id ?? 'DefaultWeapon';
+    const weapons = [...(options.get('Weapon') ?? [])].sort((a, b) => Number(b.id === currentWeapon) - Number(a.id === currentWeapon));
+    for (const weapon of weapons) {
+      const data = model.items[weapon.id].weapon;
+      if (!data) continue;
+      const type = baseCombatId(data.Type);
+      const ammo = trainingAmmoChoices(weapon, model, options);
+      const held = equip(original.equipment, 'Weapon', weapon);
+      if (!held) continue;
+      for (const stance of model.weaponTypes[type]?.stances ?? []) {
+        const attack = model.stances[stance];
+        const style = model.styles[attack?.style];
+        if (!style || (skill !== 'Slayer' && skill !== 'Prayer' && !(attack.xpPerDamage?.[skill] > 0))) continue;
+        const magic = style.UsesSpells;
+        if (replenishRunes && !magic) continue;
+        // A gear bonus can reduce a cast's rune cost. Check exact affordability with the candidate's stats.
+        const caster = { ...character, combat: { ...original, equipment: held } };
+        const availableCasts = magic ? casts.filter(([, spell]) =>
+          trainingRequirementsMet(spell.requirements, caster, attack.style, catalogue) &&
+          (replenishRunes || spell.runes.every(({ id }) => (character.stock[id] ?? 0) > 0))) : [[null]];
+        const alternate = trainingGearSeed(held, options, equip, attack, model);
+        const sameGear = alternate.length === held.length &&
+          alternate.every(row => held.some(saved => saved.slot === row.slot && saved.id === row.id));
+        for (const arrows of ammo) for (const [spell] of availableCasts) {
+          for (const armour of sameGear ? [held] : [held, alternate]) {
+            const equipment = equip(armour, 'Ammo', arrows);
+            if (!equipment) continue;
+            for (const active of prayers) for (const equippedFood of foodChoices) {
+              const imbuement = original.imbuement ?? original.activeImbuement;
+              const canImbue = !magic && spells[imbuement]?.effects?.length &&
+                trainingRequirementsMet(spells[imbuement].requirements, caster, attack.style, catalogue) &&
+                spells[imbuement].runes.every(({ id, quantity }) => (character.stock[id] ?? 0) >= quantity);
+              for (const selected of canImbue ? [null, imbuement] : [null]) {
+                yield { ...original, equipment, food: equippedFood, prayers: active, spell, imbuement: selected,
+                  activeImbuement: null, stances: { ...original.stances, [type]: stance } };
+              }
             }
           }
         }
@@ -793,18 +816,30 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
   const exactCandidates = [];
   const compare = (a, b) => compareCombatTraining(a, b) ||
     (a.preparation?.crafts.length ?? 0) - (b.preparation?.crafts.length ?? 0);
-  const scan = combat => enemies.map(enemy => evaluate(combat, enemy, true)).filter(Boolean).sort(compare);
+  function* scan(combat) {
+    const results = [];
+    for (const [index, enemy] of enemies.entries()) {
+      const result = evaluate(combat, enemy, true);
+      if (result) results.push(result);
+      if (index % 8 === 7) yield;
+    }
+    return results.sort(compare);
+  }
   const rankedSeeds = [];
-  for (const combat of seeds) {
-    const best = scan(combat)[0];
+  for (const combat of seeds()) {
+    if (!inTime() && rankedSeeds.length) break;
+    const [best] = yield* scan(combat);
     if (best) rankedSeeds.push(best);
     yield;
+    if (!inTime()) break;
   }
 
   rankedSeeds.sort(compare);
   const first = new Set(rankedSeeds.slice(0, 8));
   if (craft) for (const candidate of rankedSeeds.filter(row => row.preparation).slice(0, 4)) first.add(candidate);
   for (const initial of first) {
+    exactCandidates.push(initial);
+    if (!inTime()) continue;
     let best = initial;
     let crafted = initial.preparation ? initial : null;
     function consider(attempt) {
@@ -813,6 +848,7 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
       if (attempt.preparation && (!crafted || compare(attempt, crafted) < 0)) crafted = attempt;
     }
     for (const set of model.sets) {
+      if (!inTime()) break;
       let equipment = best.combat.equipment;
       for (const id of set.items) {
         if (equipment.some(row => row.id === id)) continue;
@@ -831,20 +867,27 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
       consider(evaluate({ ...best.combat, equipment }, best.enemy, true));
     }
     for (const [slot, choices] of options) {
+      if (!inTime()) break;
       if (slot === 'Weapon' || slot === 'Ammo') continue;
       const originalEquipment = best.combat.equipment;
       for (const choice of [...choices, null]) {
+        if (!inTime()) break;
         const equipment = equip(originalEquipment, slot, choice);
         if (equipment) consider(evaluate({ ...best.combat, equipment }, best.enemy, true));
       }
       yield;
     }
     for (const [candidateFood] of foods.slice(0, 4)) {
+      if (!inTime()) break;
       if (candidateFood === best.combat.food) continue;
       consider(evaluate({ ...best.combat, food: candidateFood }, best.enemy, true));
     }
-    exactCandidates.push(initial, ...scan(best.combat).slice(0, 5));
-    if (craft && crafted && crafted.combat !== best.combat) exactCandidates.push(...scan(crafted.combat).slice(0, 3));
+    if (inTime()) exactCandidates.push(...(yield* scan(best.combat)).slice(0, 5));
+    else if (best !== initial) exactCandidates.push(best);
+    if (craft && crafted && crafted.combat !== best.combat) {
+      if (inTime()) exactCandidates.push(...(yield* scan(crafted.combat)).slice(0, 3));
+      else if (crafted !== initial) exactCandidates.push(crafted);
+    }
     yield;
   }
   let best = null;
@@ -855,12 +898,13 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
   }
   const candidate = best && evaluate(best.combat, best.enemy, false, true);
   const retained = reevaluatePrevious();
-  const recommended = stableCombatTraining(candidate, retained);
+  const recommendation = stableCombatTraining(candidate, retained);
+  const recommended = recommendation && limited ? { ...recommendation, searchLimited: true } : recommendation;
   if (craft || !recommended || original.imbuement || original.activeImbuement) return recommended;
   const itemKey = equipment => equipment.map(({ slot, id }) => slot + ':' + id).sort().join('|');
   if (itemKey(recommended.combat.equipment) === itemKey(original.equipment)) return recommended;
   const current = evaluate(original, recommended.enemy, false, true);
   if (current && (retained ? stableCombatTraining(current, recommended) === current :
-    compareCombatTraining(current, recommended) < 0)) return current;
+    compareCombatTraining(current, recommended) < 0)) return limited ? { ...current, searchLimited: true } : current;
   return { ...recommended, currentGearHours: current?.goalHours };
 }

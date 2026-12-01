@@ -222,6 +222,9 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     readCharacter: queueCharacter
   });
   let update = { state: 'checking' };
+  let updateCheck;
+  let noticeReservation;
+  let checkedAt = 0;
   let installation;
   let loggedClientErrors = 0;
   const token = randomBytes(20).toString('hex');
@@ -230,6 +233,19 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     response.end(JSON.stringify(body));
   };
+
+  function refreshUpdate() {
+    if (updateCheck) return updateCheck;
+    if (Date.now() - checkedAt < 8000) return;
+    checkedAt = Date.now();
+    updateCheck = checkForUpdate().then(result => {
+      const changed = result.state !== update.state || result.latest !== update.latest || result.reason !== update.reason;
+      if (changed) log.record('update_checked', { state: result.state, latest: result.latest, reason: result.reason });
+      if (result.state !== 'unavailable' || update.state !== 'available') update = result;
+    }).finally(() => { updateCheck = undefined; });
+    return updateCheck;
+  }
+
   function beginUpdate() {
     const report = progress => { installation = progress; };
     installUpdate(root, update.latest, VERSION, async directory => {
@@ -314,18 +330,56 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     }
     const route = pathname.slice(prefix.length);
     if (route === 'feedback') {
-      if (request.method !== 'POST' || request.headers.origin !== 'http://' + host ||
+      const method = request.method;
+      if (!['GET', 'POST'].includes(method) || (method === 'POST' || request.headers.origin) && request.headers.origin !== 'http://' + host ||
           request.headers['x-calculator-feedback'] !== '1') return json(response, {}, 403);
-      const data = await readAccountJson(request);
+      const session = desktopAccount.cookie();
+      if (!session) return json(response, { error: 'unauthenticated' }, 401);
+      const data = method === 'POST' ? await readAccountJson(request) : undefined;
       const message = typeof data?.message === 'string' ? data.message.trim() : '';
-      if (!message || message.length > 4000) return json(response, {}, 400);
+      if (method === 'POST' && (!message || message.length > 4000)) return json(response, {}, 400);
+      if (desktopAccount.cookie() !== session) return json(response, {}, 409);
       const upstream = await fetch(accountOrigin + '/api/feedback', {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
-        headers: { Origin: accountOrigin, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, version: VERSION, platform: 'desktop',
+        method, redirect: 'error', signal: AbortSignal.timeout(10000),
+        headers: { ...(method === 'POST' && { Origin: accountOrigin, 'Content-Type': 'application/json' }),
+          Cookie: session },
+        body: method === 'GET' ? undefined : JSON.stringify({ message, version: VERSION, platform: 'desktop',
           ...(data.includeLog === true && { log: log.download().slice(-24000) }) })
       });
-      return json(response, { ok: upstream.ok }, upstream.ok ? 201 : upstream.status === 429 ? 429 : 503);
+      const result = await upstream.json().catch(() => null);
+      if (desktopAccount.cookie() !== session) return json(response, {}, 409);
+      return json(response, result ?? {}, upstream.status);
+    }
+    if (route === 'update/notice') {
+      if (request.method !== 'POST' || request.headers.origin !== 'http://' + host ||
+          request.headers['x-calculator-update'] !== 'notice') return json(response, {}, 403);
+      const { version, action, claim } = await readAccountJson(request) ?? {};
+      if (typeof version !== 'string' || !/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version)) {
+        return json(response, { show: false }, 409);
+      }
+      const marker = path.join(root, '.update-notice-v' + version);
+      if (action === 'confirm') {
+        if (fs.existsSync(marker)) return json(response, { confirmed: true });
+        if (noticeReservation?.version !== version || noticeReservation.claim !== claim) {
+          return json(response, { confirmed: false }, 409);
+        }
+        try {
+          fs.writeFileSync(marker, '', { flag: 'wx' });
+        } catch (error) {
+          if (error.code !== 'EEXIST') return json(response, { confirmed: false }, 503);
+        }
+        noticeReservation = undefined;
+        return json(response, { confirmed: true });
+      }
+      if (action !== 'reserve' || update.state !== 'available' || version !== update.latest) {
+        return json(response, { show: false }, 409);
+      }
+      if (fs.existsSync(marker)) return json(response, { show: false, shown: true });
+      if (noticeReservation?.version === version && noticeReservation.expires > Date.now()) {
+        return json(response, { show: false });
+      }
+      noticeReservation = { version, claim: randomBytes(16).toString('hex'), expires: Date.now() + 15000 };
+      return json(response, { show: true, claim: noticeReservation.claim });
     }
     if (route.startsWith('game-localization/')) {
       if (!gameLocalization) return json(response, { state: 'unavailable' });
@@ -490,8 +544,10 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     }
     if (request.method !== 'GET') return json(response, { error: '页面不存在' }, 404);
     try {
-      if (route === 'status') return json(response, { version: VERSION, releases: RELEASES_URL, ...update,
-        canInstall, installation, updateNotice });
+      if (route === 'status' || route === 'update/check') {
+        if (route === 'update/check') await refreshUpdate();
+        return json(response, { version: VERSION, releases: RELEASES_URL, ...update, canInstall, installation, updateNotice });
+      }
       if (route === 'preferences') return json(response, readPreferences(preferencesFile));
       if (route === 'diagnostics/log') {
         response.writeHead(200, {
@@ -571,11 +627,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       console.log(url);
       if (log.file) console.log('运行日志 / Runtime log: ' + log.file);
       console.log('请保留此窗口。按 Ctrl+C 退出。 / Keep this window open. Press Ctrl+C to exit.');
-      checkForUpdate().then(result => {
-        update = result;
-        log.record('update_checked', result);
-        if (result.state === 'available') console.log('发现新版本 / Update available: v' + result.latest + ' ' + RELEASES_URL);
-      }).catch(() => log.record('update_check_failed'));
+      void refreshUpdate();
       resolve({ url, close: () => new Promise(done => {
         remoteQueue.disable();
         characterSync.disable();

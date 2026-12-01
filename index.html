@@ -155,13 +155,24 @@
           <h2 id="feedbackTitle">反馈问题</h2>
           <button id="feedbackClose" type="button">关闭</button>
         </div>
-        <form id="feedbackForm">
+        <p id="feedbackAccessStatus" class="muted" role="status"></p>
+        <button id="feedbackSignIn" type="button" hidden>前往登录</button>
+        <form id="feedbackForm" hidden>
           <label for="feedbackText">反馈内容</label>
           <textarea id="feedbackText" required maxlength="4000" rows="5"></textarea>
           <label id="feedbackLogField" class="check"><input id="feedbackLog" type="checkbox">附上本次运行日志</label>
           <p class="muted">反馈会发送给工具维护者。请勿填写密码或其他私密信息。</p>
           <div class="feedback-actions"><p id="feedbackStatus" role="status"></p><button id="feedbackSubmit" class="primary" type="submit">提交反馈</button></div>
         </form>
+        <details id="feedbackHistory" class="feedback-history" hidden>
+          <summary>反馈记录</summary>
+          <div class="feedback-history-toolbar">
+            <p class="muted">登录同一账号即可跨设备查看反馈与回复。</p>
+            <button id="feedbackRefresh" type="button">刷新反馈</button>
+          </div>
+          <p id="feedbackHistoryStatus" class="muted" role="status"></p>
+          <ol id="feedbackRecords"></ol>
+        </details>
       </dialog>
       <p id="profileNotice" class="muted" role="status" hidden></p>
       <p id="dataNotice" class="muted" role="status" hidden></p>
@@ -172,6 +183,20 @@
       <p id="updateFeedback" class="muted" role="status" hidden></p>
       <a id="releaseLink" target="_blank" rel="noopener noreferrer" hidden>查看新版本</a>
       <a href="diagnostics/log" download>下载运行日志</a>
+      <dialog class="supply-picker update-notice-dialog" id="updateNoticeDialog" aria-labelledby="updateNoticeTitle">
+        <div class="theme-heading">
+          <h2 id="updateNoticeTitle"></h2>
+          <button id="updateNoticeClose" type="button">关闭</button>
+        </div>
+        <h3>更新日志</h3>
+        <ul id="updateNoticeNotes"></ul>
+        <p id="updateNoticeEmpty" class="muted" hidden>暂未读到更新日志，可打开发布页面查看。</p>
+        <p id="updateNoticeReloadHint" class="muted" hidden>刷新会清除本次导入的存档文件。</p>
+        <div class="inputs update-notice-actions">
+          <a id="updateNoticeRelease" target="_blank" rel="noopener noreferrer" hidden>查看发布页面</a>
+          <button id="updateNoticeAction" class="primary" type="button" hidden></button>
+        </div>
+      </dialog>
     </div>
   </aside>
   <main>

@@ -3,7 +3,7 @@ const path = require('node:path');
 const os = require('node:os');
 const https = require('node:https');
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const RELEASES_URL = 'https://github.com/m1NG-325/melvor-idle-2-calculator/releases';
 const LATEST_RELEASE = RELEASES_URL + '/latest';
 
@@ -15,7 +15,7 @@ function compareVersions(left, right) {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 
-function checkForUpdate() {
+function checkGitHubTag() {
   return new Promise(resolve => {
     const request = https.get(LATEST_RELEASE, {
       headers: { 'User-Agent': 'melvor-idle-2-calculator/' + VERSION }
@@ -39,6 +39,37 @@ function checkForUpdate() {
       state: 'unavailable', reason: error.message === 'timeout' ? 'timeout' : 'connection-error'
     }));
   });
+}
+
+async function checkForUpdate({ fetchRelease = globalThis.fetch, fallback = checkGitHubTag } = {}) {
+  const headers = { 'User-Agent': 'melvor-idle-2-calculator/' + VERSION };
+  async function withReleaseNotes(result) {
+    if (result.state !== 'available' || result.notes?.trim()) return result;
+    try {
+      const response = await fetchRelease('https://api.github.com/repos/m1NG-325/melvor-idle-2-calculator/releases/tags/v' + result.latest, {
+        redirect: 'error', signal: AbortSignal.timeout(4500), headers
+      });
+      if (response.ok) {
+        const { body } = await response.json();
+        if (typeof body === 'string' && body.trim()) return { ...result, notes: body.slice(0, 24000) };
+      }
+    } catch { /* The version notice can still link to the release. */ }
+    return result;
+  }
+  try {
+    const response = await fetchRelease('https://melvor2calc.pages.dev/api/desktop-update', {
+      redirect: 'error', signal: AbortSignal.timeout(12000), headers
+    });
+    if (response.ok) {
+      const { version, ready, notes } = await response.json();
+      if (typeof version === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version) && typeof ready === 'boolean') {
+        const available = ready && compareVersions(version, VERSION) > 0;
+        return withReleaseNotes({ state: available ? 'available' : 'current', latest: version,
+          ...(available && typeof notes === 'string' && { notes: notes.slice(0, 24000) }) });
+      }
+    }
+  } catch { /* Older deployments and network errors can use the original check. */ }
+  return withReleaseNotes(await fallback());
 }
 
 function createLog(root = __dirname) {

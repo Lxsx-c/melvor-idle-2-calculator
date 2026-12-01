@@ -97,7 +97,7 @@ async function get(route, options) {
 }
 
 function manualProfile() {
-  return { name: '', levels: { Woodcutting: 1 }, stock: {}, currencies: {}, keep: [] };
+  return { name: '', levels: { Woodcutting: 1 }, stock: {}, currencies: {}, keep: [], bonuses: {} };
 }
 
 function configureProfile(data, automatic = false) {
@@ -159,7 +159,7 @@ function renderProfileSettings(automatic) {
 function renderSkillSettings() {
   byId('levels').replaceChildren(...Object.keys(catalog.skills).map(id => {
     const row = create('tr');
-    const bonus = profile.bonuses[id] ?? {};
+    const bonus = profile.bonuses?.[id] ?? {};
     row.append(create('th', skillName(id, catalog.skills)));
     for (const [key, title, value, min, max] of [
       ['level', '等级', profile.levels[id] ?? 0, 0, 99],
@@ -516,6 +516,144 @@ async function startUpdate() {
     updateActionPending = false;
     renderRuntimeStatus();
   }
+}
+
+function compareNoticeVersions(left, right) {
+  const [major, minor, patch] = left.split('.').map(Number);
+  const [otherMajor, otherMinor, otherPatch] = right.split('.').map(Number);
+  return major - otherMajor || minor - otherMinor || patch - otherPatch;
+}
+
+function releaseNoteLines(notes) {
+  const heading = /^##\s+(简体中文|English|繁體中文)\s*$/gmi;
+  const sections = [...notes.matchAll(heading)];
+  const preferred = uiLanguage === 'en' ? 'English' : uiLanguage === 'zh-Hant' ? '繁體中文' : '简体中文';
+  let index = sections.findIndex(row => row[1].toLowerCase() === preferred.toLowerCase());
+  if (index < 0 && uiLanguage === 'zh-Hant') index = sections.findIndex(row => row[1] === '简体中文');
+  if (index < 0 && sections.length) index = 0;
+  const selected = index < 0 ? notes : notes.slice(sections[index].index + sections[index][0].length, sections[index + 1]?.index);
+  return selected.split(/\r?\n/).map(line => line.trim().replace(/^(?:[-*+]\s+|\d+\.\s+|#+\s+)/, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')).filter(Boolean);
+}
+
+function initUpdateNotices() {
+  const dialog = byId('updateNoticeDialog');
+  const noticeKey = 'melvor2-web-notice-version';
+  const valid = value => typeof value === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(value);
+  const current = webMode ? byId('webVersion').querySelector('span')?.textContent.slice(1) : null;
+  const readNotice = () => {
+    try { return localStorage.getItem(noticeKey); } catch { return null; }
+  };
+  const writeNotice = version => {
+    try { localStorage.setItem(noticeKey, version); } catch { /* The current tab still tracks this notice. */ }
+  };
+  let seen = webMode && valid(readNotice()) ? readNotice() : current;
+  if (webMode && !valid(readNotice()) && valid(current)) writeNotice(current);
+  let checking = false;
+  let checkAgain = false;
+  let pendingConfirmation;
+  let action;
+  byId('updateNoticeClose').addEventListener('click', () => dialog.close());
+  byId('updateNoticeAction').addEventListener('click', () => {
+    dialog.close();
+    action?.();
+  });
+
+  function show(version, notes, { reload = false, install = false, releases } = {}) {
+    const available = reload || !webMode;
+    byId('updateNoticeTitle').textContent = t(available ? '发现新版本 v{version}' : '已更新至 v{version}', { version });
+    const lines = releaseNoteLines(notes);
+    byId('updateNoticeNotes').replaceChildren(...lines.map(line => create('li', uiLanguage === 'zh-Hant' ? t(line) : line)));
+    byId('updateNoticeEmpty').hidden = lines.length > 0;
+    byId('updateNoticeReloadHint').hidden = !reload;
+    const link = byId('updateNoticeRelease');
+    link.hidden = !releases;
+    if (releases) link.href = releases;
+    const button = byId('updateNoticeAction');
+    button.hidden = !(reload || install);
+    button.textContent = t(reload ? '刷新网页' : '下载并更新');
+    action = reload ? () => location.reload() : install ? startUpdate : undefined;
+    dialog.showModal();
+  }
+
+  function offerWeb(version, notes) {
+    const saved = readNotice();
+    if (valid(saved) && (!seen || compareNoticeVersions(saved, seen) > 0)) seen = saved;
+    if (document.hidden || document.querySelector('dialog[open]') || seen && compareNoticeVersions(version, seen) <= 0) return;
+    const reload = compareNoticeVersions(version, current) > 0;
+    show(version, notes, { reload,
+      releases: 'https://github.com/m1NG-325/melvor-idle-2-calculator/blob/main/docs/releases/Release-v' + version + '.md' });
+    seen = version;
+    writeNotice(version);
+  }
+
+  function desktopNotice(data) {
+    return fetch('update/notice', { method: 'POST', signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json', 'X-Calculator-Update': 'notice' }, body: JSON.stringify(data) });
+  }
+
+  async function confirmDesktopNotice() {
+    if (!pendingConfirmation) return;
+    try {
+      const response = await desktopNotice({ action: 'confirm', ...pendingConfirmation });
+      if (response.ok || response.status === 409) pendingConfirmation = undefined;
+    } catch { /* Retain the claim and try again on the next check. */ }
+  }
+
+  async function check() {
+    if (document.hidden || !preferencesReady) return;
+    if (checking) {
+      checkAgain = true;
+      return;
+    }
+    checking = true;
+    try {
+      if (webMode) {
+        if (!valid(current)) return;
+        const response = await fetch('release.json', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        if (!response.ok) return;
+        const { version, notes } = await response.json();
+        if (!valid(version) || compareNoticeVersions(version, current) < 0 || typeof notes !== 'string' || !notes.trim()) return;
+        const body = notes.slice(0, 24000);
+        if (navigator.locks) await navigator.locks.request(noticeKey, { ifAvailable: true }, lock => lock && offerWeb(version, body));
+        else offerWeb(version, body);
+        return;
+      }
+      await confirmDesktopNotice();
+      if (updateActionPending || ['downloading', 'verifying', 'installing', 'ready'].includes(runtimeStatus?.installation?.phase)) return;
+      const status = await get('update/check');
+      if (updateActionPending) return;
+      runtimeStatus = status;
+      renderRuntimeStatus();
+      const { latest, notes, releases, canInstall } = status;
+      if (status.state !== 'available' || !valid(latest) || latest === seen ||
+          document.hidden || document.querySelector('dialog[open]')) return;
+      const response = await desktopNotice({ action: 'reserve', version: latest });
+      if (!response.ok) return;
+      const reservation = await response.json();
+      if (reservation.shown) seen = latest;
+      if (!reservation.show || document.hidden || document.querySelector('dialog[open]')) return;
+      show(latest, typeof notes === 'string' ? notes : '', { install: canInstall,
+        releases: releases + '/tag/v' + latest });
+      seen = latest;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      pendingConfirmation = { version: latest, claim: reservation.claim };
+      await confirmDesktopNotice();
+    } catch { /* Retry on the next check or when the window regains focus. */ }
+    finally {
+      checking = false;
+      if (checkAgain) {
+        checkAgain = false;
+        void check();
+      }
+    }
+  }
+
+  void check();
+  setInterval(check, 60000);
+  window.addEventListener('focus', check);
+  window.addEventListener('online', check);
+  document.addEventListener('visibilitychange', check);
 }
 
 function limitName(row) {
@@ -899,6 +1037,7 @@ async function init() {
     await refreshSaves();
     if (!webMode) await shopLoad;
     preferencesReady = true;
+    initUpdateNotices();
     startAccountPreferences();
     renderRuntimeStatus();
     if (webMode) webMode.enableImport();
@@ -909,33 +1048,183 @@ async function init() {
   }
 }
 
+const feedbackAccountChangeKey = 'melvor2-feedback-account-change';
+
+function notifyFeedbackAccountChange() {
+  try { localStorage.setItem(feedbackAccountChangeKey, crypto.randomUUID()); } catch { /* The current tab still receives the event. */ }
+  window.dispatchEvent(new Event(feedbackAccountChangeKey));
+}
+
 function initFeedback() {
   const dialog = byId('feedbackDialog');
   const status = byId('feedbackStatus');
+  const accessStatus = byId('feedbackAccessStatus');
+  const signIn = byId('feedbackSignIn');
   const button = byId('feedbackSubmit');
+  const form = byId('feedbackForm');
+  const history = byId('feedbackHistory');
+  const records = byId('feedbackRecords');
+  const notice = byId('feedbackHistoryStatus');
+  const refresh = byId('feedbackRefresh');
+  const endpoint = webMode ? 'api/feedback' : 'feedback';
+  const headers = { 'X-Calculator-Feedback': '1' };
+  let dialogSession;
+  let historyRequest;
+  let displayed = '';
+
+  function clearHistory() {
+    historyRequest?.abort();
+    historyRequest = undefined;
+    records.replaceChildren();
+    displayed = '';
+    refresh.disabled = false;
+  }
+
+  function requireSignIn() {
+    clearHistory();
+    form.hidden = history.hidden = true;
+    signIn.hidden = false;
+    accessStatus.textContent = t('登录后可提交反馈和查看回复。');
+  }
+
+  const when = timestamp => new Date(timestamp).toLocaleString(uiLocale());
+  function showRecords(rows) {
+    const snapshot = JSON.stringify(rows);
+    if (snapshot !== displayed) {
+      displayed = snapshot;
+      records.replaceChildren(...rows.map(row => {
+        const item = create('li', undefined, 'feedback-record');
+        item.append(create('small', [when(row.received), t(row.platform === 'desktop' ? '桌面版' : '网页版'),
+          row.version && 'v' + row.version].filter(Boolean).join(' · '), 'muted'), create('p', row.message));
+        if (row.reply) {
+          const reply = create('div', undefined, 'feedback-record-reply');
+          reply.append(create('strong', t('维护者回复')), create('p', row.reply));
+          if (row.replied) reply.append(create('small', when(row.replied), 'muted'));
+          item.append(reply);
+        } else item.append(create('small', t('等待回复'), 'muted'));
+        return item;
+      }));
+    }
+    notice.textContent = rows.length ? '' : t('暂无反馈记录。');
+  }
+
+  async function loadHistory(showLoading = false) {
+    if (!dialog.open) return;
+    historyRequest?.abort();
+    const controller = new AbortController();
+    historyRequest = controller;
+    if (showLoading && !displayed) notice.textContent = t('正在读取反馈记录…');
+    refresh.disabled = true;
+    try {
+      const response = await fetch(endpoint, { headers, cache: 'no-store',
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]) });
+      if (historyRequest !== controller) return;
+      if (response.status === 401) return requireSignIn();
+      if (!response.ok) throw Error('feedback-history');
+      const { records: rows } = await response.json();
+      if (!Array.isArray(rows)) throw Error('feedback-history');
+      if (historyRequest === controller) {
+        accessStatus.textContent = '';
+        signIn.hidden = true;
+        form.hidden = history.hidden = false;
+        if (history.open) showRecords(rows);
+      }
+    } catch {
+      if (historyRequest === controller) {
+        (history.hidden ? accessStatus : notice).textContent = t('反馈记录暂时无法读取，请稍后重试。');
+      }
+    } finally {
+      if (historyRequest === controller) {
+        historyRequest = undefined;
+        refresh.disabled = false;
+      }
+    }
+  }
+
   byId('feedbackLogField').hidden = Boolean(webMode);
-  byId('feedbackOpen').addEventListener('click', () => dialog.showModal());
+  byId('feedbackOpen').addEventListener('click', () => {
+    dialogSession = new AbortController();
+    accessStatus.textContent = t('正在读取反馈记录…');
+    dialog.showModal();
+    void loadHistory(true);
+  });
   byId('feedbackClose').addEventListener('click', () => dialog.close());
-  byId('feedbackForm').addEventListener('submit', async event => {
+  signIn.addEventListener('click', () => {
+    const accountDialog = byId(webMode ? 'webAccountDialog' : 'desktopAccountDialog');
+    dialog.close();
+    accountDialog.addEventListener('close', () => byId('feedbackOpen').click(), { once: true });
+    byId(webMode ? 'webAccount' : 'desktopAccount').click();
+  });
+  history.addEventListener('toggle', () => {
+    if (history.hidden) return;
+    clearHistory();
+    if (history.open) void loadHistory(true);
+  });
+  refresh.addEventListener('click', () => {
+    clearHistory();
+    void loadHistory(true);
+  });
+
+  function revalidateFeedback(accountChanged = false) {
+    if (!dialog.open) return;
+    clearHistory();
+    form.hidden = history.hidden = signIn.hidden = true;
+    if (accountChanged) {
+      dialogSession?.abort();
+      dialogSession = new AbortController();
+      form.reset();
+      button.disabled = false;
+      status.textContent = '';
+    }
+    if (!document.hidden) {
+      accessStatus.textContent = t('正在读取反馈记录…');
+      void loadHistory(true);
+    }
+  }
+  window.addEventListener(feedbackAccountChangeKey, () => revalidateFeedback(true));
+  window.addEventListener('storage', event => {
+    if (event.key === feedbackAccountChangeKey) revalidateFeedback(true);
+  });
+  document.addEventListener('visibilitychange', () => revalidateFeedback());
+  dialog.addEventListener('close', () => {
+    dialogSession?.abort();
+    clearHistory();
+    form.hidden = history.hidden = signIn.hidden = true;
+    form.reset();
+    status.textContent = '';
+    button.disabled = false;
+    notice.textContent = '';
+  });
+  setInterval(() => {
+    if (!document.hidden && !history.hidden && history.open && !historyRequest) void loadHistory();
+  }, 15000);
+  form.addEventListener('submit', async event => {
     event.preventDefault();
     const message = byId('feedbackText').value.trim();
-    if (!message || button.disabled) return;
+    if (!message || button.disabled || form.hidden) return;
+    const { signal } = dialogSession;
     button.disabled = true;
     status.textContent = t('正在提交反馈…');
     try {
-      const response = await fetch(webMode ? 'api/feedback' : 'feedback', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-calculator-feedback': '1' },
+      const response = await fetch(endpoint, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(webMode ? { message, platform: 'web',
           version: byId('webVersion')?.querySelector('span')?.textContent.slice(1) } :
           { message, includeLog: byId('feedbackLog').checked }),
-        signal: AbortSignal.timeout(14000)
+        signal: AbortSignal.any([signal, AbortSignal.timeout(14000)])
       });
-      if (response.ok) byId('feedbackForm').reset();
+      if (signal.aborted) return;
+      if (response.status === 401) return requireSignIn();
+      if (response.ok) {
+        form.reset();
+        if (!history.open) history.open = true;
+        else void loadHistory(true);
+      }
       status.textContent = t(response.ok ? '反馈已提交。' : response.status === 429 ? '提交过于频繁，请稍后重试。' : '反馈未提交，请稍后重试。');
     } catch {
-      status.textContent = t('反馈未提交，请稍后重试。');
+      if (!signal.aborted) status.textContent = t('反馈未提交，请稍后重试。');
     } finally {
-      button.disabled = false;
+      if (!signal.aborted) button.disabled = false;
     }
   });
 }

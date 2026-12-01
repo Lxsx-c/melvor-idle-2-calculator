@@ -198,6 +198,7 @@
       if (submit === 'register' && password.length < 8) throw new Error('注册时密码至少 8 个字符。');
       try {
         user = (await request(submit, { username, password })).user;
+        notifyFeedbackAccountChange();
         resetAccountPreferences(true);
         if (user) await loadComputers(true).catch(() => {});
         form.reset();
@@ -218,6 +219,7 @@
   });
   signOut.addEventListener('click', () => void run(async () => {
     await request('logout', {});
+    notifyFeedbackAccountChange();
     resetAccountPreferences(false);
     user = null;
     remoteState = 'disabled';

@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using GamesByMalcs.Melvor2;
+using GamesByMalcs.Melvor2.Cloud;
 using GamesByMalcs.Melvor2.CloudMenus;
 using GamesByMalcs.Melvor2.Components.Actions;
 using GamesByMalcs.Melvor2.Components.ArtisanAction;
@@ -330,12 +331,25 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
         var candidates = saves.Saves.Keys.OfType<LocalSaveSource>()
             .OrderByDescending(local => saves.Saves[local].Header.Timestamp);
         var hash = RequestedSaveHash(request);
-        LocalSaveSource? source;
+        ISaveSource? source;
         try
         {
-            source = hash is null ? candidates.FirstOrDefault() : candidates.FirstOrDefault(local =>
-                string.Equals(Convert.ToHexString(SHA256.HashData(local.GetSaveDataForId(selected))), hash,
-                    StringComparison.OrdinalIgnoreCase));
+            if (hash is null)
+            {
+                // Use the same newest-save selection as the game's character list.
+                source = saves.Saves.Where(entry => entry.Key.IsActive)
+                    .OrderByDescending(entry => entry.Value.Header.Timestamp)
+                    .ThenByDescending(entry => entry.Key is CloudSaveSource)
+                    .Select(entry => entry.Key).FirstOrDefault();
+            }
+            else
+            {
+                source = candidates.FirstOrDefault(local =>
+                    string.Equals(Convert.ToHexString(SHA256.HashData(local.GetSaveDataForId(selected))), hash,
+                        StringComparison.OrdinalIgnoreCase));
+                if (source is not null && saves.Saves.Any(entry => entry.Key is CloudSaveSource && entry.Key.IsActive &&
+                    entry.Value.Header.Timestamp > saves.Saves[source].Header.Timestamp)) return "cloud-save-newer";
+            }
         }
         catch (Exception)
         {

@@ -211,7 +211,11 @@ function calculate(keepCount = false) {
   const sellSpecial = byId('sellFishingSpecial').checked;
   const metric = byId('metric').value;
   const includeRisky = byId('includeRiskyThieving').checked;
-  results = rank(catalog, profile, { hours, offlineCap: gpOfflineHours, sell, sellSpecial, metric, keptDrops, includeRisky });
+  const useStock = byId('idleStock').checked;
+  const actor = useStock ? profile : { ...profile, stock: {} };
+  const options = { hours, offlineCap: gpOfflineHours, sell, sellSpecial, metric, keptDrops, includeRisky };
+  results = rank(catalog, actor, options);
+  scheduleIdlePlan(actor, options, useStock);
   const now = profile.date && new Date(profile.date).toLocaleString(uiLocale(), { hour12: false });
   const source = now ? t('存档 {name}', { name: profile.name }) + ' · ' + now : t('手动设置');
   byId('status').textContent = [
@@ -223,6 +227,58 @@ function calculate(keepCount = false) {
   byId('status').classList.remove('error');
   if (keepCount !== true) showCount = 15;
   renderResults();
+}
+
+let idlePlanCache;
+let idlePlanTimer;
+function scheduleIdlePlan(actor, options, useStock) {
+  clearTimeout(idlePlanTimer);
+  if (byId('rankPage').hidden) return;
+  const panel = byId('idleBestPlan');
+  panel.hidden = !actor.characterId;
+  if (panel.hidden) return;
+  const hours = Math.min(options.hours, options.offlineCap);
+  const { date, name, combat, ...loadout } = actor;
+  const key = JSON.stringify([loadout, hours, useStock, options.sell, options.sellSpecial, options.includeRisky, [...keptDrops].sort()]);
+  const status = byId('idleBestPlanStatus');
+  const list = byId('idleBestPlanSteps');
+  const controls = byId('idleBestPlanQueue');
+  function render(plan, direct) {
+    const chain = plan && (!direct || plan.net > direct.net);
+    status.textContent = !chain && !direct ? t('在所选时长和库存下暂无可行方案。') : t(
+      '{item} · 净收益 {gold} · 耗时 {time} · 材料成本 {materials}', {
+        item: chain ? gameName(catalog.items[plan.item]) : gameName(direct.action),
+        gold: formatGp(chain ? plan.net : direct.net), time: formatDuration(chain ? plan.seconds / 3600 : direct.activeHours, true),
+        materials: formatGp(chain ? plan.materials + plan.goldCost : direct.materialCost + direct.goldCost)
+      });
+    list.replaceChildren(...(chain ? plan.steps.map(step => create('li', productionStepName(step) + ' · ' +
+      formatDuration(step.seconds / 3600, true))) : []));
+    controls.replaceChildren();
+    if (chain || direct) controls.append(queuePlanControl(chain ? productionQueueSteps(plan) : idleQueueSteps(direct)));
+  }
+  if (idlePlanCache?.key === key) return render(idlePlanCache.plan, idlePlanCache.direct);
+  status.textContent = t('正在比较同等时长的方案…');
+  list.replaceChildren();
+  controls.replaceChildren();
+  idlePlanTimer = setTimeout(() => {
+    if (byId('rankPage').hidden) return;
+    try {
+      const direct = rank(catalog, actor, { ...options, metric: 'net' })[0];
+      const index = productionView.index;
+      const plan = options.sell ? planProduction(catalog, actor, index, null, hours, useStock, productionCycle,
+        { sellByproducts: true, keptItems: keptDrops, sellFishingSpecial: options.sellSpecial })
+        .find(row => row.net > 0 && !keptDrops.has(row.item) && !actor.keep?.includes(row.item)) : null;
+      idlePlanCache = { key, plan, direct };
+      render(plan, direct);
+    } catch (error) {
+      console.error(error);
+      status.textContent = t('暂时无法比较完整产线。');
+    }
+  }, 140);
+}
+
+function idleQueueSteps(result) {
+  return [{ key: result.action.id, minutes: Math.max(1, Math.min(maxQueueMinutes, Math.ceil(result.activeHours * 60))) }];
 }
 
 function renderKeptDrops() {
@@ -325,6 +381,7 @@ function incomeSources(result) {
     })));
   }
   details.append(list);
+  if (profile?.characterId) details.append(queuePlanControl(idleQueueSteps(result)));
   return details;
 }
 
@@ -674,6 +731,8 @@ async function init() {
     if (page === 'xp' && experienceSection === 'combat') updateCombatTraining();
     if (page === 'xp' && experienceSection === 'skills') renderExperience();
     if (page === 'itemLookup') syncItemLookupHash();
+    if (page === 'rank' && profile && productionView) calculate(true);
+    if (page === 'combat') scheduleCombatRecommendation();
   }
   for (const [id, section] of [['xpSkillsButton', 'skills'], ['xpCombatButton', 'combat']]) {
     byId(id).addEventListener('click', () => {
@@ -789,6 +848,7 @@ async function init() {
     const filter = byId('filter');
     for (const [id, name] of Object.entries(catalog.skills)) filter.append(new Option(name, id));
     restorePreferences();
+    profile ??= manualProfile();
     initActionQueue(catalog);
     initIdleDurations();
     localizeControls();
@@ -849,5 +909,37 @@ async function init() {
   }
 }
 
+function initFeedback() {
+  const dialog = byId('feedbackDialog');
+  const status = byId('feedbackStatus');
+  const button = byId('feedbackSubmit');
+  byId('feedbackLogField').hidden = Boolean(webMode);
+  byId('feedbackOpen').addEventListener('click', () => dialog.showModal());
+  byId('feedbackClose').addEventListener('click', () => dialog.close());
+  byId('feedbackForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const message = byId('feedbackText').value.trim();
+    if (!message || button.disabled) return;
+    button.disabled = true;
+    status.textContent = t('正在提交反馈…');
+    try {
+      const response = await fetch(webMode ? 'api/feedback' : 'feedback', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-calculator-feedback': '1' },
+        body: JSON.stringify(webMode ? { message, platform: 'web',
+          version: byId('webVersion')?.querySelector('span')?.textContent.slice(1) } :
+          { message, includeLog: byId('feedbackLog').checked }),
+        signal: AbortSignal.timeout(14000)
+      });
+      if (response.ok) byId('feedbackForm').reset();
+      status.textContent = t(response.ok ? '反馈已提交。' : response.status === 429 ? '提交过于频繁，请稍后重试。' : '反馈未提交，请稍后重试。');
+    } catch {
+      status.textContent = t('反馈未提交，请稍后重试。');
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+initFeedback();
 if (webMode) void init().catch(() => webMode.initFailed());
 else init();

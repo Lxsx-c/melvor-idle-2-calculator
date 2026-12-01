@@ -441,8 +441,10 @@ function renderCombatTraining(container, result, character) {
   const name = id => gameName(catalog.items[id]) ?? t('未知物品');
   const box = create('div', undefined, 'metrics');
   const hoursToGoal = goalHours ?? projectedHours;
+  const hitChance = estimate.phases[0]?.attributes.hitChance;
   for (const [label, value] of [
     ['预计可获 XP', formatXp(xp)], ['行动中 XP／小时', formatXp(perHour)],
+    ...(hitChance != null ? [['命中率', hitChance.toLocaleString(uiLocale(), { style: 'percent', maximumFractionDigits: 1 })]] : []),
     ['到目标需时', hoursToGoal == null ? '—' : formatXpDuration(hoursToGoal)]
   ]) {
     const metric = create('div', t(label));
@@ -707,6 +709,12 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
     };
     const forecast = forecastCombatExperience(target, catalogue.items, options, new Map([[skill, remaining]]), modifiers);
     const goalHours = forecast.plan.timeForGoal(skill, remaining);
+    let elapsed = 0;
+    for (const phase of forecast.estimate.phases) {
+      if (goalHours != null && elapsed >= goalHours) break;
+      if (phase.lethalHit) return null;
+      elapsed += phase.hours;
+    }
     const projectedHours = goalHours ?? forecast.plan.projectedTimeForGoal(skill, remaining);
     const xp = goalHours == null ? forecast.plan.total(skill) : Math.max(remaining, forecast.plan.at(skill, goalHours));
     if (!(xp > 0)) return null;

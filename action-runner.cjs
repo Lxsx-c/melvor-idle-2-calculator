@@ -57,7 +57,9 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           }
           if (!started) continue;
           const duration = step.minutes * 60000;
-          let initial;
+          let initial = ['item', 'spent', 'recipes'].includes(step.goal?.type) ? 0 : undefined;
+          let lastSample = now();
+          let activeElapsed = 0;
           setStatus('running', { ...runStep, duration, remaining: duration || -1 });
           while (true) {
             await wait(checkEvery, undefined, { signal });
@@ -65,10 +67,20 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             const progress = /^(running|paused):(-?\d+)(?::(\d+):(\d+))?$/.exec(next);
             if (progress) {
               const current = progress[3] == null ? undefined : Number(progress[3]);
-              initial ??= ['item', 'spent', 'recipes'].includes(step.goal?.type) ? 0 : current;
-              setStatus(progress[1], { ...runStep, duration, remaining: Number(progress[2]),
-                initial, current,
-                target: progress[4] == null ? undefined : Number(progress[4]) });
+              const target = progress[4] == null ? undefined : Number(progress[4]);
+              const sampled = now();
+              const remaining = Number(progress[2]);
+              if (initial !== undefined && status.state === 'running' && progress[1] === 'running') {
+                activeElapsed += remaining >= 0 && status.remaining >= remaining ?
+                  status.remaining - remaining : Math.max(0, sampled - lastSample);
+              }
+              lastSample = sampled;
+              initial ??= current;
+              const completed = (current - initial) / (target - initial);
+              const estimatedRemaining = completed > 0 && activeElapsed > 0 ?
+                Math.max(0, Math.ceil(activeElapsed * (1 / completed - 1))) : undefined;
+              setStatus(progress[1], { ...runStep, duration, remaining, initial, current, target,
+                ...(estimatedRemaining <= 365 * 86400000 && { estimatedRemaining }) });
               continue;
             }
             if (['completed', 'action-changed', 'goal-timeout', 'goal-product-unavailable'].includes(next)) mayOwnAction = false;
@@ -131,7 +143,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
       controller = new AbortController();
       const { signal } = controller;
       queueTask = run(actions, character, characterId, saveHash, repeat === true, signal).catch(error => {
-        const known = ['game-already-open', 'bridge-unavailable', 'bridge-build', 'bridge-override-conflict', 'direct-link-failed'];
+        const known = ['game-already-open', 'bridge-unavailable', 'bridge-build', 'bridge-package',
+          'bridge-override-conflict', 'direct-link-failed'];
         if (status.state !== 'cancel-unconfirmed') {
           setStatus(signal.aborted ? 'cancelled' : known.includes(error.message) ? error.message : 'failed');
         }

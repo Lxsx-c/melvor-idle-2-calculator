@@ -136,3 +136,27 @@ test('a command arriving after local disable cannot start the game', async () =>
   assert.equal(stopped, 0);
   assert.equal(remote.status(), 'disabled');
 });
+
+test('a redelivered restart replays its acknowledgement without restarting twice', async t => {
+  const command = { id: 'restart-once', kind: 'restart', expires: Date.now() + 30000 };
+  const acknowledgements = [];
+  let restarts = 0;
+  let polls = 0;
+  const remote = createRemoteQueue({
+    runner: { active: () => false, status: () => ({ state: 'idle' }), restart: () => restarts++ },
+    readQueues: () => ({ queues: [] }), accountCookie: () => 'session=test', interval: 1,
+    fetchRemote: async (url, { body }) => {
+      if (url.endsWith('/devices')) return Response.json({ token: 'device-test' }, { status: 201 });
+      if (url.endsWith('/disconnect')) return Response.json({ ok: true });
+      const { ack, reliableDelivery } = JSON.parse(body);
+      assert.equal(reliableDelivery, true);
+      if (ack) acknowledgements.push(ack);
+      return Response.json({ command: ++polls <= 2 ? command : null });
+    }
+  });
+  t.after(() => remote.disable());
+  await remote.enable();
+  for (let index = 0; index < 25 && acknowledgements.length < 2; index++) await wait(5);
+  assert.equal(restarts, 1);
+  assert.deepEqual(acknowledgements, Array.from({ length: 2 }, () => ({ id: command.id, result: 'accepted' })));
+});

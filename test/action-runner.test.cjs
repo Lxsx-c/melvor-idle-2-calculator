@@ -173,6 +173,7 @@ test('goal mode validates the expected product and stops at the time limit', asy
   await turn();
   assert.deepEqual(commands[0].payload.goal, step.goal);
   assert.equal(snapshots.at(-1).current, 4);
+  assert.equal(snapshots.at(-1).estimatedRemaining, 60000);
   assert.equal(snapshots.at(-1).initial, 0);
   assert.equal(snapshots.at(-1).round, 1);
   assert.equal(snapshots.at(-1).totalSteps, 1);
@@ -291,6 +292,13 @@ test('the managed runtime is staged with the first-party assembly without changi
     const metadata = JSON.parse(await fs.readFile(path.join(stagedRuntime, bridge + '.deps.json'), 'utf8'));
     assert.deepEqual(metadata.targets[runtimeId][bridge + '/1.0.0'].runtime, { [bridge + '.dll']: {} });
     await stage.cleanup();
+    const packaged = await prepareLinkedGame(game, { link: fs.copyFile });
+    try {
+      const { data, sha256 } = require('../vendor/calculator-queue-bridge.json');
+      const bytes = await fs.readFile(path.join(packaged.directory, 'data_CalculatorQueueBridge_windows_x86_64', bridge + '.dll'));
+      assert.deepEqual(bytes, Buffer.from(data, 'base64'));
+      assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'), sha256);
+    } finally { await packaged.cleanup(); }
     assert.equal(await fs.readFile(path.join(game, 'Languages', 'zh_CN.json'), 'utf8'), '{"language":"zh_CN"}');
     await fs.writeFile(path.join(game, 'override.cfg'), '[dotnet]\nproject/assembly_name="TranslationLoader"\n');
     await assert.rejects(prepareLinkedGame(game, { assemblyFile: module }), /bridge-override-conflict/);

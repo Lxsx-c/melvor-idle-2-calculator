@@ -82,13 +82,13 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
   async function poll(connection) {
     try {
       const { characterId, queues } = localQueues();
-      const { state: runnerState, step, remaining, current, target } = runner.status();
+      const { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining } = runner.status();
       const result = await api('poll', {
         queues: queues.map(({ id, name, revision }) => ({ id, name, revision })),
         ready: /^[a-f0-9]{32}$/.test(characterId ?? ''),
-        busy: runner.active(),
+        busy: runner.active(), reliableDelivery: true,
         ...(runner.restart && { restart: true }),
-        run: { state: runnerState, step, remaining, current, target }, ack: connection.ack
+        run: { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining }, ack: connection.ack
       }, connection.headers, AbortSignal.any([connection.abort.signal, AbortSignal.timeout(10000)]));
       if (device !== connection) return;
       if (result.status === 401) {
@@ -100,12 +100,21 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
       state = 'online';
       connection.ack = undefined;
       const { command } = result.data;
-      if (command) connection.ack = { id: command.id, result: execute(command) };
+      if (command) {
+        const now = Date.now();
+        for (const [id, entry] of connection.completed) if (entry.expires <= now) connection.completed.delete(id);
+        let entry = connection.completed.get(command.id);
+        if (!entry) {
+          entry = { expires: command.expires, result: execute(command) };
+          connection.completed.set(command.id, entry);
+        }
+        connection.ack = { id: command.id, result: entry.result };
+      }
       schedule(connection, interval);
     } catch {
       if (device !== connection) return;
       state = 'offline';
-      schedule(connection, Math.max(interval, 10000));
+      schedule(connection, Math.max(interval, 5000));
     }
   }
 
@@ -136,7 +145,7 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
       if (item.status !== 201 || typeof item.data?.token !== 'string') {
         return item.status === 401 ? 'sign-in' : item.data?.error === 'device-limit' ? 'device-limit' : 'unavailable';
       }
-      const connection = { headers: { Authorization: 'Bearer ' + item.data.token }, abort: new AbortController() };
+      const connection = { headers: { Authorization: 'Bearer ' + item.data.token }, abort: new AbortController(), completed: new Map() };
       if (started !== generation) {
         void api('disconnect', { paused: false }, connection.headers).catch(() => {});
         return state;

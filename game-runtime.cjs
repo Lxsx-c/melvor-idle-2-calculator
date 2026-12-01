@@ -11,17 +11,22 @@ const localizedSize = 11794432;
 const currentRuntime = 'ad27d7141953bb76927f9e74992d629106455c7c017f3d0138ac8268ccf9796c';
 const priorLocalizedRuntime = 'be3448992183315f9be43e2a91fdf3902a48bba5aaf58de8ae26aafd9596bb4b';
 const localizedRuntime = '4a879988d738cfd907c13f6b9af4d57d95ab29822db640c5e9355a7dd5fcaf69';
+const agilityLocalizedRuntime = 'd5df42e7c432c2517b1767e377c9e98eb97ed4b8b36b5e59cc8b8f13661be771';
+const trackingLocalizedRuntime = '1fa2c53e323961940003f5f51c34e115f09c40f5e975fb2f199c846d1e40ae99';
 const queueRuntimes = new Map([
   ['0a5a9fff320aaaff781816dee0eee938d61d14982ba7f4523dd8ca31d95f27a9', 11732368],
   [currentRuntime, runtimeSize],
   [priorLocalizedRuntime, priorLocalizedSize],
-  [localizedRuntime, localizedSize]
+  [localizedRuntime, localizedSize],
+  [agilityLocalizedRuntime, localizedSize],
+  [trackingLocalizedRuntime, localizedSize]
 ]);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const localizableRuntimes = new Map([[runtimeSize, currentRuntime], [priorLocalizedSize, priorLocalizedRuntime]]);
 function needsRuntimeLocalization(original) {
   const hash = localizableRuntimes.get(original.length);
-  return !!hash && digest(original) === hash;
+  return hash ? digest(original) === hash :
+    original.length === localizedSize && [localizedRuntime, agilityLocalizedRuntime].includes(digest(original));
 }
 
 function localizeRuntime(original) {
@@ -30,8 +35,34 @@ function localizeRuntime(original) {
     ? applyRuntimeDelta(original, require('./vendor/game-runtime-zh-26886380.json').data,
       currentRuntime, priorLocalizedRuntime, priorLocalizedSize)
     : original;
-  return applyRuntimeDelta(previous, require('./vendor/game-runtime-zh-duration-26886380.json').data,
-    priorLocalizedRuntime, localizedRuntime, localizedSize);
+  const localized = original.length === localizedSize ? Buffer.from(original) :
+    applyRuntimeDelta(previous, require('./vendor/game-runtime-zh-duration-26886380.json').data,
+      priorLocalizedRuntime, localizedRuntime, localizedSize);
+  const dictionary = require('./vendor/own-game-zh.json');
+  if (digest(localized) !== agilityLocalizedRuntime) {
+    for (const source of ['[b]Waiting[/b]', '[b][color=aqua]Attempting[/color][/b]', '{0:N0} Skill XP']) {
+      replaceRuntimeText(localized, source, dictionary[source]);
+    }
+    if (digest(localized) !== agilityLocalizedRuntime) throw Error('runtime-patch-invalid');
+  }
+  replaceRuntimeText(localized, 'Select Tracking Period', dictionary['Select Tracking Period']);
+  if (digest(localized) !== trackingLocalizedRuntime) throw Error('runtime-patch-invalid');
+  return localized;
+}
+
+function replaceRuntimeText(localized, source, translated) {
+  const originalText = Buffer.from(source, 'utf16le');
+  const matches = [];
+  for (let offset = localized.indexOf(originalText); offset >= 0; offset = localized.indexOf(originalText, offset + originalText.length)) {
+    if (offset > 0 && localized[offset - 1] === originalText.length + 1 && localized[offset + originalText.length] === 0) {
+      matches.push(offset);
+    }
+  }
+  if (!translated || translated.length > source.length || matches.length !== 1) throw Error('runtime-patch-invalid');
+  const [offset] = matches;
+  Buffer.from(translated.padEnd(source.length), 'utf16le').copy(localized, offset);
+  // A CLR user string containing a non-ASCII high byte requires the special-character flag.
+  localized[offset + originalText.length] = 1;
 }
 
 function applyRuntimeDelta(original, encoded, fromHash, targetHash, targetSize) {

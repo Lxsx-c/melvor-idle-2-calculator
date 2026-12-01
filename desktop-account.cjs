@@ -39,6 +39,18 @@ async function accountFields(request, route) {
 function createDesktopAccount(fetchAccount = globalThis.fetch, onAccountChange = () => {}) {
   let cookie;
   let pending = false;
+  async function revokeSession(session, attempt = 0) {
+    if (cookie === session) return;
+    try {
+      const response = await fetchAccount(accountOrigin + '/api/auth/sign-out', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+        headers: { Cookie: session, Origin: accountOrigin, 'Content-Type': 'application/json' }, body: '{}'
+      });
+      if (response.ok || response.status === 401) return;
+    } catch { /* The local session has already been cleared. */ }
+    if (attempt < 7) setTimeout(() => void revokeSession(session, attempt + 1), Math.min(60000, 5000 * 2 ** attempt)).unref();
+  }
+
   async function handleAccount(route, host, request, response, json) {
     let remoteRoute = actions.get(request.method + ' ' + route);
     if (!remoteRoute) return json(response, { error: 'not-found' }, 404);
@@ -49,8 +61,12 @@ function createDesktopAccount(fetchAccount = globalThis.fetch, onAccountChange =
     }
     if (pending) return json(response, { error: 'busy' }, 429);
     if (!cookie && route === 'session') return json(response, { user: null });
-    if (!cookie && route === 'logout') {
+    if (route === 'logout') {
+      request.resume();
+      const session = cookie;
+      cookie = undefined;
       onAccountChange();
+      if (session) void revokeSession(session);
       return json(response, { ok: true });
     }
     if (route === 'preferences') {
@@ -83,9 +99,6 @@ function createDesktopAccount(fetchAccount = globalThis.fetch, onAccountChange =
         body = await accountFields(request, route);
         if (!body) return json(response, { error: 'invalid' }, 400);
         if (route === 'login' && body.email) remoteRoute = 'sign-in/email';
-      } else if (route === 'logout') {
-        request.resume();
-        body = {};
       }
       const upstream = await fetchAccount(accountOrigin + '/api/auth/' + remoteRoute, {
         method: request.method,
@@ -104,11 +117,6 @@ function createDesktopAccount(fetchAccount = globalThis.fetch, onAccountChange =
           cookie = undefined;
         }
         return json(response, { code: typeof data?.code === 'string' ? data.code : undefined }, upstream.status);
-      }
-      if (route === 'logout') {
-        onAccountChange();
-        cookie = undefined;
-        return json(response, { ok: true });
       }
       if (data === null && route !== 'session') return json(response, { error: 'unavailable' }, 503);
       const setCookie = upstream.headers.get('set-cookie') ?? '';

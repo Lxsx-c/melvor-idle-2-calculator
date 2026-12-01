@@ -941,7 +941,8 @@ function evaluateAction(action, profile, catalog, settings) {
       add(id, quantity * odds, 'product', { random: randomChance(odds) });
     } else {
       const quantity = Math.max(1, Math.trunc((qty + stat('FlatProductQuantity', id)) * (1 + stat('PercentProductQuantity', id))));
-      const odds = singleProduct ? Math.min(probability(chance), productChanceLeft) : chance;
+      // The game compares one random roll with the chance and grants a single batch.
+      const odds = singleProduct ? Math.min(probability(chance), productChanceLeft) : probability(chance);
       if (singleProduct) productChanceLeft -= odds;
       add(id, quantity * odds * success, 'product', { random: randomChance(odds) || randomChance(success) });
     }

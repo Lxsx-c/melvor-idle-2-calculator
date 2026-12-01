@@ -679,7 +679,7 @@ td .xp-progress { min-width: 10rem; }
 .supply-picker-results button { text-align: start; }
 .supply-picker-results button[aria-pressed=true] { border-color: var(--aqua); }
 #combatSupplies .supply-select { width: 100%; min-width: 11rem; text-align: start; }
-#combatSupplies .supply-rate small { margin-top: .25rem; }
+#combatSupplies input::placeholder { color: var(--muted); opacity: .78; }
 .combat-attributes { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1rem; margin-top: 1rem; }
 .combat-attributes section { padding: .8rem; background: var(--surface); border-radius: .65rem; }
 .combat-attributes h3 { margin: 0 0 .5rem; font-size: 1rem; }
@@ -717,6 +717,34 @@ td .xp-progress { min-width: 10rem; }
 #queueStepsWrap { overflow-x: auto; }
 .queue-duration input { width: 5.5rem; text-align: center; }
 .queue-eta { display: block; color: var(--muted); margin-block-start: 4px; }
+.queue-plan-control { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.feedback-dialog .theme-heading, .production-detail-heading, .feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: .6rem;
+}
+.feedback-dialog h2, .production-detail-heading h2 { margin: 0; }
+#feedbackForm { display: grid; gap: .65rem; margin-top: 1rem; }
+#feedbackText {
+  display: block;
+  width: 100%;
+  min-height: 7rem;
+  padding: .65rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: var(--field);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+.feedback-dialog #feedbackLogField { justify-content: flex-start; min-height: 0; }
+.feedback-dialog #feedbackLog { width: auto; margin: 0; flex: none; }
+.feedback-actions { justify-content: flex-end; }
+.feedback-actions p { flex: 1; min-width: 10rem; }
+.quest-queue-actions { margin-block: .45rem; align-items: center; }
+.quest-queue-actions select { max-width: 100%; }
 .queue-current { background: var(--surface); }
 #queueProgress { display: block; width: 100%; height: .65rem; accent-color: var(--aqua); }
 #gameLocalization:disabled, #gameLocalizationInstall:disabled {

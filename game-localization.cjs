@@ -13,7 +13,8 @@ const { gameAssemblyPath, needsRuntimeLocalization, localizeRuntime } = require(
 // The current Steam build registers only en_GB in project.binary.
 const localePath = 'Locale/en_GB.po';
 const marker = /^# Calculator-zh-CN (?:r\d+ )?[a-f0-9]{32}\r?\n/m;
-const currentMarker = /^# Calculator-zh-CN r6 [a-f0-9]{32}\r?\n/;
+const localizationRevision = 'r8';
+const currentMarker = new RegExp('^# Calculator-zh-CN ' + localizationRevision + ' [a-f0-9]{32}\\r?\\n');
 const cookingDifficultyTemplates = [
   '[color=#E9DFC1]Your [color=#FFD16D]Proficiency[/color]: 0[/color]',
   '[color=#E9DFC1]Your [color=#FFD16D]Proficiency[/color]: {0:N0}[/color]',
@@ -22,6 +23,31 @@ const cookingDifficultyTemplates = [
   '[color=#E9DFC1]Success Chance: 0.00%[/color]',
   '[color=#E9DFC1]Success Chance: {0:p2}[/color]'
 ];
+const agilityObstacleTemplates = [
+  '[b]Waiting[/b]', 'Success Chance: 0.00%', 'Success Chance: {0:P2}',
+  'Damage on Fail: [b]1 - 0[/b]', 'Damage on Fail: [b]1 - {0:N0}[/b]'
+];
+const formattedScenes = [
+  ['cooking_difficulty_view', cookingDifficultyTemplates],
+  ['agility_obstacle_view', agilityObstacleTemplates],
+  ['current_constellation_view', [
+    '+0.00 per Study', '+{0:N2} per Study',
+    '[color=#b5b5b5]Next unlock at[/color] [b]0 Knowledge[/b]',
+    '[color=#b5b5b5]Next unlock at[/color] [b]{0:N0} Knowledge[/b]'
+  ]],
+  ['thieving_recipe_view', [
+    'Max Hit: [b]1 - 0[/b]', 'Max Hit: [b]1 - {0:N0}[/b]',
+    ...['Perception', 'Fortune', 'Stealth'].flatMap(label => [label + ': [b]0[/b]', label + ': [b]{0:N0}[/b]']),
+    'Success Chance: [b]0.00%[/b]', 'Success Chance: [b]{0:P2}[/b]', 'Skill XP'
+  ]],
+  ['grants_skill_xp_row', ['[b][color=green]+0[/color] Skill XP[/b]', '[b][color=green]+{0:N0}[/color] Skill XP[/b]']],
+  ['combat_active_view', ['Select an Area to get started.']],
+  ['combat_tutorial', ['Magic & Elements', 'Magic Elements']],
+  ['bank_tag_view', ['Double', 'Select all highlighted Items in this Tab']],
+  ...['header_experience_component_view', 'header_experience_component_view_combat', 'header_experience_component_view_left',
+    'experience_stats_xp_view', 'skill_xp_panel', 'select_constellation_view'].map(scene => [scene, ['Skill XP']])
+];
+const sceneTextOverrides = { 'Skill XP': '经验' };
 const displayFields = new Set([
   'TemplateString', 'Singular', 'Plural', 'Description', 'DisplayName', 'DisplayNameShort', 'Subtitle', 'Backstory',
   'BackstoryBBCode', 'CompletedDescription', 'DialogueText', 'CustomRewards', 'CustomDescription', 'ResistanceName',
@@ -75,27 +101,45 @@ function translateLocale(original, dictionary, id, additional = runtimeTexts) {
     } else fields.push('msgstr ' + JSON.stringify(translation));
     extra.push(fields.join('\n'));
   }
-  return { bytes: Buffer.from('# Calculator-zh-CN r6 ' + id + '\n' + locale + '\n\n' + extra.join('\n\n') + '\n'),
+  return { bytes: Buffer.from('# Calculator-zh-CN ' + localizationRevision + ' ' + id + '\n' + locale + '\n\n' + extra.join('\n\n') + '\n'),
     count: count + extra.length };
 }
 
 function translateCookingDifficultyScene(source, dictionary) {
+  return translateFormattedScene(source, dictionary, cookingDifficultyTemplates);
+}
+
+function localizedSceneReplacements(exe, dictionary) {
+  const scenes = withGamePack(exe, ({ entries }) => [...entries.keys()]);
+  const sceneDictionary = { ...dictionary, ...sceneTextOverrides };
+  const bankDictionary = { ...sceneDictionary, Double: '双击' };
+  return formattedScenes.flatMap(([name, templates]) => {
+    const scene = scenes.find(entry => entry.endsWith('-' + name + '.scn'));
+    const result = scene && translateFormattedScene(readPackedFile(exe, scene),
+      name === 'bank_tag_view' ? bankDictionary : sceneDictionary, templates);
+    return result ? [[scene, result]] : [];
+  });
+}
+
+function translateFormattedScene(source, dictionary, templates) {
   if (source.toString('ascii', 0, 4) !== 'RSRC') return null;
   const bytes = Buffer.from(source);
   let count = 0;
-  // The label formats its numeric value before Godot's automatic translation.
+  // These labels format their values before Godot's automatic translation.
   // Rewrite only complete, same-length scene strings so resource offsets stay valid.
-  for (const key of cookingDifficultyTemplates) {
+  for (const key of templates) {
     const text = translatedText(key, dictionary);
     if (!text) continue;
     const original = Buffer.from(key);
-    const localized = Buffer.from(text);
-    if (original.length !== localized.length) continue;
-    const offset = source.indexOf(original);
-    if (offset < 8 || source[offset + original.length] !== 0 ||
-        source.readUInt32LE(offset - 8) !== 5 || source.readUInt32LE(offset - 4) !== original.length + 1) continue;
-    localized.copy(bytes, offset);
-    count++;
+    const translation = Buffer.from(text);
+    if (translation.length > original.length) continue;
+    for (let offset = source.indexOf(original); offset >= 0; offset = source.indexOf(original, offset + original.length)) {
+      if (offset < 8 || source[offset + original.length] !== 0 ||
+          source.readUInt32LE(offset - 8) !== 5 || source.readUInt32LE(offset - 4) !== original.length + 1) continue;
+      bytes.fill(0x20, offset, offset + original.length);
+      translation.copy(bytes, offset);
+      count++;
+    }
   }
   return count ? { bytes, count } : null;
 }
@@ -244,10 +288,11 @@ function createGameLocalization(exe, log, isOpen = gameIsOpen) {
       if (!locale.count && !data.count) return { state: 'unsupported' };
       temporary = path.join(path.dirname(exe), '.calculator-zh-stage-' + id + '.tmp');
       const replacements = [[localePath, locale.bytes], [basePackagePath, data.bytes]];
-      const cookingScene = withGamePack(exe, ({ entries }) =>
-        [...entries.keys()].find(name => name.endsWith('-cooking_difficulty_view.scn')));
-      const cooking = cookingScene && translateCookingDifficultyScene(readPackedFile(exe, cookingScene), dictionary);
-      if (cooking) replacements.push([cookingScene, cooking.bytes]);
+      let sceneCount = 0;
+      for (const [scene, translated] of localizedSceneReplacements(exe, dictionary)) {
+        replacements.push([scene, translated.bytes]);
+        sceneCount += translated.count;
+      }
       await stageLocalizedExe(exe, temporary, replacements);
       if (runtime) {
         runtimeStage = assembly + '.' + id + '.tmp';
@@ -272,7 +317,7 @@ function createGameLocalization(exe, log, isOpen = gameIsOpen) {
         throw error;
       }
       log.record('game_localization_installed', { messages: locale.count, dataFields: data.count, runtime: !!runtime });
-      return { state: 'installed', count: locale.count + data.count + (cooking?.count ?? 0) };
+      return { state: 'installed', count: locale.count + data.count + sceneCount };
     } catch (error) {
       log.record('game_localization_failed', { code: error.code ?? error.message });
       if (error.code === 'ENOSPC') return { state: 'no-space' };
@@ -288,4 +333,4 @@ function createGameLocalization(exe, log, isOpen = gameIsOpen) {
   return { status, install };
 }
 
-module.exports = { createGameLocalization, translateLocale, translateBasePackage, translateCookingDifficultyScene };
+module.exports = { createGameLocalization, translateLocale, translateBasePackage, translateCookingDifficultyScene, localizedSceneReplacements };

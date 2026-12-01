@@ -724,6 +724,23 @@ test('production chains compare raw materials, bars and equipment within one tim
     .find(p => p.item === 'sword').steps, undefined);
 });
 
+test('out-of-range smithing product chance grants one batch before output bonuses', () => {
+  const item = 'IronsteelPlatebody';
+  const armor = { ...recipe, id: 'Smithing:' + item, skill: 'Smithing', recipe: item, seconds: 18,
+    costs: [['bar', 5]], rewards: [[item, 1, 2]] };
+  const data = { ...catalog([armor]), items: { ...items, [item]: { price: 753 } },
+    shopModifiers: { doubling: [{ skill: 'Smithing', stat: 'DoublingChance', value: .14 }] } };
+  const character = { ...profile, levels: { Smithing: 99 }, stock: { bar: 5000 }, purchases: { doubling: 1 } };
+  const expectedPerCraft = 1 + .14;
+  assert.equal(productionCycle(armor, character, data).drops[0].quantity, expectedPerCraft);
+  assert.equal(productionCycle(armor, { ...character, purchases: {} }, data).drops[0].random, false);
+  const budget = 684 * armor.seconds / 3600;
+  const [plan] = planProduction(data, character, indexProduction(data), item, budget, true, productionCycle);
+  assert.equal(plan.steps[0].cycles, 684);
+  assert.equal(plan.quantity, 684 * expectedPerCraft);
+  assert.equal(plan.sales, plan.quantity * 753);
+});
+
 test('production chains cannot spend one stack twice in different branches', () => {
   const actions = [
     { ...recipe, id: 'part', costs: [['ore', 1]], rewards: [['part', 1, 1]] },

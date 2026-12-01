@@ -90,6 +90,7 @@
     syncToggle.disabled = pending || syncBusy;
     const syncMessages = {
       syncing: '正在同步角色数据…', synced: '角色已同步，手机登录同一账号即可查看。',
+      'newer-on-account': '账号已有更新的同角色存档。',
       disabled: '同步已关闭。网页仍可查看上次同步的数据。',
       'no-character': '请先选择要同步的角色存档。',
       'sign-in': '请重新登录。', 'too-large': '角色数据过大，无法同步。',

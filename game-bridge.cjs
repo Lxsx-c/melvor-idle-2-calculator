@@ -87,14 +87,17 @@ async function stageGameBridge(game, directory, assemblyFile, stageFile = fs.lin
     if (entry.isFile()) await stageFile(path.join(source, entry.name), path.join(destination, entry.name));
   }
   const bridgeFile = path.join(destination, bridgeAssembly + '.dll');
-  if (assemblyFile || existsSync(localBridge)) await fs.copyFile(assemblyFile ?? localBridge, bridgeFile);
+  if (assemblyFile || !existsSync(packagedBridge)) await fs.copyFile(assemblyFile ?? localBridge, bridgeFile);
   else {
     // Older updaters admit vendor JSON. Only the small bridge assembly is unpacked here.
-    const { data, sha256 } = JSON.parse(await fs.readFile(packagedBridge, 'utf8'));
-    if (typeof data !== 'string' || data.length > 175000) throw new Error('bridge-build');
+    const archive = await fs.readFile(packagedBridge, 'utf8').then(JSON.parse).catch(() => null);
+    const { data, sha256 } = archive ?? {};
+    if (typeof data !== 'string' || data.length > 175000 || !/^[a-f0-9]{64}$/.test(sha256 ?? '')) {
+      throw new Error('bridge-package');
+    }
     const bytes = Buffer.from(data, 'base64');
     if (bytes.subarray(0, 2).toString() !== 'MZ' || createHash('sha256').update(bytes).digest('hex') !== sha256) {
-      throw new Error('bridge-build');
+      throw new Error('bridge-package');
     }
     await fs.writeFile(bridgeFile, bytes, { flag: 'wx' });
   }
@@ -203,7 +206,7 @@ function createGameBridge(game) {
       await verifyBridgeRuntime(path.join(stage.directory, runtimeFolder(bridgeAssembly), gameAssembly + '.dll'), signal);
     } catch (error) {
       await stage?.cleanup?.();
-      if (signal.aborted || ['bridge-build', 'bridge-override-conflict'].includes(error.message)) throw error;
+      if (signal.aborted || ['bridge-build', 'bridge-package', 'bridge-override-conflict'].includes(error.message)) throw error;
       throw new Error('direct-link-failed');
     }
     let directory;

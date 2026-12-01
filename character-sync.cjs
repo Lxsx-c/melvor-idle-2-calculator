@@ -33,10 +33,13 @@ function createCharacterSync({ accountCookie, readSnapshot, fetchSync = globalTh
             return;
           }
           if (!response.ok) throw new Error('sync-failed');
+          const resultState = await response.json().catch(() => null);
+          if (session !== current) return;
           current.stamp = result.stamp;
-          state = 'synced';
+          current.acceptedState = resultState?.stale ? 'newer-on-account' : 'synced';
+          state = current.acceptedState;
         }
-      } else state = 'synced';
+      } else state = current.acceptedState ?? 'synced';
     } catch {
       if (session === current) state = 'failed';
     } finally {

@@ -191,7 +191,23 @@ function questProduction(item, where, remaining, projections) {
   return { rate, time, note: notes.join(' · '), restriction };
 }
 
-function questSourceList(locations, item, remaining, projections = new Map(), material = false) {
+function questQueueStep(where, objective, remaining, production) {
+  const key = where.actionId;
+  const target = actionQueue.targets.get(key);
+  const skills = actionQueue.status.skills ?? catalog.queueSkills;
+  if (!(remaining > 0) || !target || !skills?.includes(target.skill)) return;
+  const { kind, itemCount } = objective;
+  const products = queueGoalItems('item', target);
+  const item = objective.item ?? (kind === 'make' && (products.includes(objective.id) ? objective.id :
+    products.length === 1 ? products[0] : null));
+  const goal = kind === 'make' && !itemCount && recipeGoalAvailable(target)
+    ? { type: 'recipes', value: remaining }
+    : products.includes(item) ? { type: 'item', item, value: remaining } : null;
+  const step = { key, minutes: goal ? 0 : Math.ceil((production.time ?? 0) * 60), ...(goal && { goal }) };
+  return (goal || step.minutes > 0) && validQueueStep(step) ? step : undefined;
+}
+
+function questSourceList(locations, item, remaining, projections = new Map(), material = false, objective = null) {
   const container = create('div', undefined, 'quest-source-list');
   if (!locations.length) {
     container.append(create('p', t('本机游戏数据中未找到产出位置。'), 'muted'));
@@ -202,7 +218,8 @@ function questSourceList(locations, item, remaining, projections = new Map(), ma
   const direct = where => Number(where.kind === 'action' && where.target?.endsWith(':' + item));
   const rows = locations.map(where => {
     const restrictions = questSourceRestrictions(where);
-    const production = item && !material && !restrictions.length ? questProduction(item, where, remaining, projections) : {};
+    const output = item ?? (objective?.kind === 'make' && objective.itemCount ? objective.id : null);
+    const production = output && !material && !restrictions.length ? questProduction(output, where, remaining, projections) : {};
     if (production.restriction) restrictions.push(production.restriction);
     return { where, production, restrictions };
   })
@@ -212,6 +229,7 @@ function questSourceList(locations, item, remaining, projections = new Map(), ma
       return (timeA === timeB ? 0 : timeA - timeB) || (b.production.rate ?? 0) - (a.production.rate ?? 0) ||
         (material ? direct(b.where) - direct(a.where) : 0);
     });
+  const queueOptions = [];
   for (const [index, { where, production, restrictions }] of rows.entries()) {
     const entry = create('li', questSourceLabel(where));
     const notes = questSourceNotes(where, restrictions);
@@ -224,14 +242,11 @@ function questSourceList(locations, item, remaining, projections = new Map(), ma
       notes.push(t('约 {time} 可凑齐', { time: formatDuration(production.time, true) }));
     }
     if (notes.length) entry.append(create('small', notes.join(' · ')));
-    const minutes = Math.ceil(production.time * 60);
-    if (!material && !restrictions.length && minutes > 0 && actionQueue.targets.has(where.actionId) &&
-        actionQueue.steps.length < maxQueueSteps) {
-      const goal = Number.isInteger(remaining) && remaining > 0 && remaining <= 1000000000 &&
-        actionQueue.targets.get(where.actionId)?.action.outputItems?.includes(item)
-        ? { type: 'item', item, value: remaining } : null;
-      const step = { key: where.actionId, minutes: goal ? 0 : minutes, ...(goal && { goal }) };
-      if (validQueueStep(step)) entry.append(' ', queueButton('加入行动列队', () => appendQueuePlan([step])));
+    if (objective && profile?.characterId && !restrictions.length) {
+      const step = questQueueStep(where, objective, remaining, production);
+      if (step && !queueOptions.some(choice => choice.step.key === step.key)) {
+        queueOptions.push({ step, label: questSourceLabel(where) });
+      }
     }
     appendQuestRestrictions(entry, restrictions);
     if (!material && where.ingredients.length) {
@@ -245,6 +260,32 @@ function questSourceList(locations, item, remaining, projections = new Map(), ma
     }
     appendQuestContainerOrigins(entry, where);
     (item && index >= (material ? 2 : 4) ? extra : list).append(entry);
+  }
+  const canPlan = objective?.kind === 'submit' && profile?.characterId && remaining > 0;
+  if (canPlan || queueOptions.length) {
+    const controls = create('div', undefined, 'inputs quest-queue-actions');
+    const picker = create('select');
+    picker.setAttribute('aria-label', t('加入列队的行动'));
+    if (canPlan) picker.append(new Option(t('自动规划备料产线'), 'materials'));
+    for (const [index, { label }] of queueOptions.entries()) picker.append(new Option(label, index));
+    const status = create('small', '', 'muted');
+    const button = queueButton('一键加入行动列队', () => {
+      let steps = queueOptions[+picker.value]?.step ? [queueOptions[+picker.value].step] : [];
+      if (picker.value === 'materials') {
+        const plan = planProduction(catalog, profile, productionView.index, null, 0, true, productionCycle,
+          { shopping: new Map([[item, objective.quantity]]) });
+        if (!plan.missing.length) steps = productionQueueSteps(plan);
+      }
+      const skills = actionQueue.status.skills ?? catalog.queueSkills;
+      if (!steps.length || !steps.every(step => validQueueStep(step) && skills?.includes(actionQueue.targets.get(step.key)?.skill))) {
+        status.textContent = t('这套方案含需手动执行的步骤。');
+      } else if (!appendQueuePlan(steps)) {
+        status.textContent = t(queueBusy() ? '挂机中，队列已锁定。' : '队列最多可添加 200 步。');
+      }
+    });
+    picker.addEventListener('change', () => { status.textContent = ''; });
+    controls.append(picker, button, status);
+    container.append(controls);
   }
   container.append(list);
   if (extra.childElementCount) {
@@ -299,7 +340,8 @@ function renderQuestObjective(objective, savedTask, completed) {
   if (item || objective.locations) {
     const locations = (item ? questSourcesFor(item, skill) : objective.locations)
       .map(where => kind === 'kill' || kind === 'clear' ? { ...where, kind: 'action' } : where);
-    card.append(questSourceList(locations, item, remaining, questProjections));
+    card.append(questSourceList(locations, item, remaining, questProjections, false,
+      ['submit', 'collect', 'make', 'cut', 'mine', 'burn', 'trap', 'pickpocket'].includes(kind) ? objective : null));
   }
   return card;
 }

@@ -8,17 +8,20 @@ test('desktop username authentication keeps credentials and the upstream session
   const cookie = '__Secure-melvor2calc.session_token=private-signed-value';
   const user = { username: 'sample', name: 'Sample' };
   const calls = [];
+  let offline = false;
+  let accountChanges = 0;
   const handle = createDesktopAccount(async (url, options) => {
     calls.push({ url, ...options });
     if (url.endsWith('/api/preferences')) return Response.json({ account: 'account-id', settings: { language: 'zh' } });
     const route = url.split('/api/auth/')[1];
+    if (offline && route === 'sign-out') throw new Error('offline test');
     if (route === 'get-session') return Response.json({ user, session: { token: 'private-token' } });
     if (route === 'sign-out') return Response.json({ success: true });
     if (route === 'claim-username') return Response.json({ user: { username: 'sample' } });
     return Response.json({ user: { ...user, email: 'internal@accounts.invalid' }, token: 'private-token' }, { headers: {
       'Set-Cookie': 'unrelated=1; Expires=Wed, 25 Nov 2026 00:00:00 GMT, ' + cookie + '; Secure; HttpOnly'
     } });
-  });
+  }, () => accountChanges++);
   const server = createServer((req, res) => {
     void handle(req.url.slice(1), req.headers.host, req, res, (response, body, status = 200) => {
       response.writeHead(status, { 'Content-Type': 'application/json' });
@@ -72,4 +75,10 @@ test('desktop username authentication keeps credentials and the upstream session
   await request('preferences', { account: 'account-id', settings: { language: 'zh' } });
   assert.equal(calls[7].headers.Origin, 'https://melvor2calc.pages.dev');
   assert.deepEqual(JSON.parse(calls[7].body), { account: 'account-id', settings: { language: 'zh' } });
+  offline = true;
+  const beforeLogout = accountChanges;
+  assert.deepEqual(await (await request('logout', {})).json(), { ok: true });
+  assert.equal(handle.cookie(), undefined);
+  assert.equal(accountChanges, beforeLogout + 1);
+  assert.deepEqual(await (await request('session')).json(), { user: null });
 });

@@ -15,7 +15,7 @@ const { VERSION, RELEASES_URL, checkForUpdate, createLog } = require('./runtime.
 const { installUpdate, installedUpdates } = require('./updater.cjs');
 const { createActionRunner } = require('./action-runner.cjs');
 const { createGameBridge, directQueueSkills, hasBridgeAssembly } = require('./game-bridge.cjs');
-const { createDesktopAccount, readAccountJson } = require('./desktop-account.cjs');
+const { accountOrigin, createDesktopAccount, readAccountJson } = require('./desktop-account.cjs');
 const { createRemoteQueue } = require('./remote-queue.cjs');
 const { createCharacterSync } = require('./character-sync.cjs');
 const preferencesLimit = 512 * 1024;
@@ -174,6 +174,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   const directTargets = new Map(catalog.xpActions.filter(action => directQueueSkills.includes(action.skill))
     .map(action => [action.id, { skill: action.skill, target: 'MelvorBase:' + action.recipe, items: action.outputItems,
       materials: action.costs?.map(([id]) => id), crafting: ['Artisan', 'Cooking', 'Firemaking'].includes(action.kind) }]));
+  catalog.queueSkills = directQueueSkills;
   const gameBridge = process.platform === 'win32' &&
     (!standalone || path.basename(source).toLowerCase() === 'melvor2.exe') &&
     hasBridgeAssembly()
@@ -291,6 +292,16 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     return json(response, { error: '角色存档已变化，请重新读取存档。' }, files.length ? 409 : 404);
   }
   const server = http.createServer((request, response) => {
+    response.on('error', () => log.record('response_failed'));
+    void handleRequest(request, response).catch(error => {
+      log.record('request_failed', { endpoint: 'handler', kind: error?.name ?? 'Error' });
+      if (response.destroyed || response.writableEnded) return;
+      if (response.headersSent) response.destroy();
+      else json(response, { error: '读取失败。请重试。' }, 500);
+    });
+  });
+  server.on('error', error => log.record('server_error', { code: error.code }));
+  async function handleRequest(request, response) {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -302,6 +313,20 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       return;
     }
     const route = pathname.slice(prefix.length);
+    if (route === 'feedback') {
+      if (request.method !== 'POST' || request.headers.origin !== 'http://' + host ||
+          request.headers['x-calculator-feedback'] !== '1') return json(response, {}, 403);
+      const data = await readAccountJson(request);
+      const message = typeof data?.message === 'string' ? data.message.trim() : '';
+      if (!message || message.length > 4000) return json(response, {}, 400);
+      const upstream = await fetch(accountOrigin + '/api/feedback', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+        headers: { Origin: accountOrigin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, version: VERSION, platform: 'desktop',
+          ...(data.includeLog === true && { log: log.download().slice(-24000) }) })
+      });
+      return json(response, { ok: upstream.ok }, upstream.ok ? 201 : upstream.status === 429 ? 429 : 503);
+    }
     if (route.startsWith('game-localization/')) {
       if (!gameLocalization) return json(response, { state: 'unavailable' });
       if (request.headers['x-calculator-game-localization'] !== '1' ||
@@ -312,8 +337,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       if (request.method === 'GET' && action === 'status') return json(response, { state: gameLocalization.status() });
       if (request.method === 'POST' && action === 'install') {
         request.resume();
-        void gameLocalization.install().then(result => json(response, result));
-        return;
+        return json(response, await gameLocalization.install());
       }
       return json(response, {}, 404);
     }
@@ -346,9 +370,8 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       }
       if (route === 'remote-queue/disable' && request.method === 'POST') {
         request.resume();
-        void Promise.resolve(remoteQueue.disable(true, true))
-          .then(() => json(response, { state: remoteQueue.status() }));
-        return;
+        await remoteQueue.disable(true, true);
+        return json(response, { state: remoteQueue.status() });
       }
       if (route === 'remote-queue/enable' && request.method === 'POST') {
         void (async () => {
@@ -362,8 +385,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       return json(response, { state: 'failed' }, 404);
     }
     if (route.startsWith('account/')) {
-      void desktopAccount(route.slice('account/'.length), host, request, response, json);
-      return;
+      return desktopAccount(route.slice('account/'.length), host, request, response, json);
     }
     if (route.startsWith('action-runner/')) {
       if (!actionRunner) return json(response, { state: 'unavailable' });
@@ -372,7 +394,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       }
       if (request.method !== 'POST' || request.headers.origin !== 'http://' + host ||
           request.headers['x-calculator-action-runner'] !== '1') return json(response, { state: 'failed' }, 403);
-      void (async () => {
+      return (async () => {
         try {
           if (route === 'action-runner/cancel') actionRunner.cancel();
           else if (route === 'action-runner/start') {
@@ -399,9 +421,8 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
           return json(response, { state }, 409);
         }
       })();
-      return;
     }
-    if (route === 'preferences' && request.method === 'POST') return void writePreferences(request, response, json,
+    if (route === 'preferences' && request.method === 'POST') return writePreferences(request, response, json,
       preferencesFile, log, data => { queuePreferencesData = data; });
     if (route === 'saves/choose' || route === 'saves/forget') {
       if (request.method !== 'POST' || request.headers.origin !== 'http://' + host ||
@@ -535,7 +556,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       log.record('request_failed', { endpoint, code: /^[A-Z_0-9]+$/.test(error.code ?? '') ? error.code : 'read_error' });
       json(response, { error: '读取失败。可切换到手动设置。' }, 422);
     }
-  });
+  }
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -554,7 +575,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
         update = result;
         log.record('update_checked', result);
         if (result.state === 'available') console.log('发现新版本 / Update available: v' + result.latest + ' ' + RELEASES_URL);
-      });
+      }).catch(() => log.record('update_check_failed'));
       resolve({ url, close: () => new Promise(done => {
         remoteQueue.disable();
         characterSync.disable();

@@ -89,7 +89,8 @@ function independentProductionBatches(sources, missing, costOf) {
 }
 
 function planProduction(catalog, profile, index, target, hours, useStock, evaluateCycle,
-  { preview = false, items, sellByproducts = false, keptItems = new Set(), targetQuantity, reservePercent = 0, shopping } = {}) {
+  { preview = false, items, sellByproducts = false, keptItems = new Set(), sellFishingSpecial = true,
+    targetQuantity, reservePercent = 0, shopping } = {}) {
   const byQuantity = targetQuantity != null || Boolean(shopping);
   if (target && !index.producers.has(target)) return [];
   if (!shopping && (byQuantity ? !Number.isSafeInteger(targetQuantity) || targetQuantity < 1 || (!target && !items) :
@@ -114,7 +115,9 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     return models.get(action.id);
   };
   const price = id => catalog.items[id]?.price ?? 0;
-  const canSell = id => sellByproducts && !profile.keep?.includes(id) && !keptItems.has(id);
+  const fishingSpecials = sellFishingSpecial ? new Set() : new Set(catalog.actions.flatMap(action =>
+    action.kind === 'Fishing' ? (action.special ?? []).map(([id]) => id) : []));
+  const canSell = id => sellByproducts && !profile.keep?.includes(id) && !keptItems.has(id) && !fishingSpecials.has(id);
   const initial = new Map(useStock ? Object.entries(profile.stock ?? {})
     .filter(([id, count]) => Number.isFinite(count) && count > 0 && !profile.keep?.includes(id)) : []);
   function newState() {
@@ -795,26 +798,35 @@ function productionQueueSteps(plan) {
     if (recipeGoalAvailable(target) && Number.isInteger(step.cycles)) {
       return [{ key, minutes: 0, goal: { type: 'recipes', value: step.cycles } }];
     }
-    return [{ key, minutes: minutes || NaN }];
+    if (!(minutes > 0) || minutes > maxQueueSteps * maxQueueMinutes) return [{ key, minutes: NaN }];
+    return Array.from({ length: Math.ceil(minutes / maxQueueMinutes) }, (_, part) =>
+      ({ key, minutes: Math.min(maxQueueMinutes, minutes - part * maxQueueMinutes) }));
   });
 }
 
 function renderProductionDetail(plan) {
+  const { catalog } = productionView;
   const queueButton = byId('productionToQueue');
   const queueSteps = productionQueueSteps(plan);
-  queueButton.hidden = plan?.preview || !queueSteps.length || !queueSteps.every(validQueueStep);
+  const skills = actionQueue.status.skills ?? catalog.queueSkills;
+  const supported = queueSteps.length > 0 && queueSteps.length <= maxQueueSteps && queueSteps.every(step =>
+    validQueueStep(step) && skills?.includes(actionQueue.targets.get(step.key)?.skill));
+  queueButton.disabled = !plan || plan.preview || !supported || queueBusy();
   const queueNote = byId('productionQueueNote');
   let queueNotice = '';
-  if (!queueButton.hidden && plan.targetQuantity == null) {
+  if (!queueButton.disabled && plan.targetQuantity == null) {
     const minutes = queueSteps.reduce((sum, step) => sum + step.minutes, 0);
     queueNotice = t('队列按整分钟执行，合计 {time}。各步骤到时切换。', { time: formatDuration(minutes / 60) });
-  } else if (!queueButton.hidden && plan.reservePercent > 0) {
+  } else if (!queueButton.disabled && plan.reservePercent > 0) {
     queueNotice = t('含备料的预计产量为 {expected}，队列目标为 {target}。耗时和收益按预计产量计算。', {
       expected: expectedQuantity(plan.quantity), target: fullNumber(plan.targetQuantity)
     });
   } else if (plan && !plan.preview && plan.targetQuantity == null && plan.steps.every(step => step.seconds > 0) &&
     plan.steps.length > Math.floor(plan.budgetSeconds / 60 + 1e-9)) {
     queueNotice = t('时长不足以给队列的每一步分配至少 1 分钟。');
+  } else if (plan && queueButton.disabled) {
+    queueNotice = t(plan.preview ? '先满足标出的限制，再添加这条产线。' :
+      queueBusy() ? '挂机中，队列已锁定。' : '这套方案含需手动执行的步骤。');
   }
   queueNote.textContent = queueNotice;
   queueNote.hidden = !queueNotice;
@@ -826,7 +838,6 @@ function renderProductionDetail(plan) {
   detail.hidden = !plan && byId('productionAlternatives').hidden;
   byId('productionPlanBody').hidden = !plan;
   if (!plan) return;
-  const { catalog } = productionView;
   const itemName = id => gameName(catalog.items[id]) ?? t('未知物品');
   const quantities = rows => rows.map(({ id, quantity, currency }) => t('{item} × {quantity}', {
     item: currency ? shopCurrencyName(id) : itemName(id),

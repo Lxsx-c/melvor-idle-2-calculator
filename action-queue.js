@@ -103,7 +103,7 @@ function queueAccess(target, character = profile) {
   if (uncertain || (target.questOnly && !character.questProgress)) {
     return { state: 'unknown', description: t('部分解锁条件待确认') };
   }
-  if (target.skill !== 'Combat' && !(character.levels[target.skill] > 0)) {
+  if (target.skill !== 'Combat' && !(character.levels?.[target.skill] > 0)) {
     return { state: 'unknown', description: t('存档缺少此技能的等级信息') };
   }
   return { state: 'unlocked', description: t('已满足解锁条件') };
@@ -255,6 +255,20 @@ function appendQueuePlan(steps) {
   return true;
 }
 
+function queuePlanControl(steps, label = '加入行动列队') {
+  const controls = create('span', undefined, 'queue-plan-control');
+  const skills = actionQueue.status.skills ?? catalog.queueSkills;
+  const problem = !steps.length || !steps.every(step => validQueueStep(step) &&
+    skills?.includes(actionQueue.targets.get(step.key)?.skill));
+  const notice = create('small', problem ? t('这套方案含需手动执行的步骤。') : '', 'muted');
+  const button = queueButton(label, () => {
+    if (!appendQueuePlan(steps)) notice.textContent = t(queueBusy() ? '挂机中，队列已锁定。' : '队列最多可添加 200 步。');
+  });
+  button.disabled = problem;
+  controls.append(button, notice);
+  return controls;
+}
+
 const queueBusy = () => ['connecting', 'switching', 'running', 'paused', 'cancelling', 'restarting',
   'character-required', 'character-loading', 'character-mismatch', 'busy'].includes(actionQueue.status.state);
 function queueCanRun(step) {
@@ -373,11 +387,11 @@ function queueStepFromForm(key = selectedQueueTarget(), prefix = 'queue') {
   return step;
 }
 
-function queueRunMessage({ state, step, remaining, current, target }) {
+function queueRunMessage({ state, step, remaining, current, target, goalType, estimatedRemaining }) {
   const messages = {
     connecting: '正在启动并连接游戏。',
     switching: '正在启动第 {step} 步。',
-    running: remaining === -1 ? '第 {step} 步进行中，无时限。' : '第 {step} 步进行中，剩余 {seconds} 秒。',
+    running: step ? '第 {step} 步进行中。' : '正在挂机。',
     paused: '游戏已暂停，队列正在等待继续。',
     cancelling: '正在等待游戏确认停止。',
     'cancel-unconfirmed': '队列已终止，未能确认游戏行动是否已停止。请查看游戏。',
@@ -388,10 +402,12 @@ function queueRunMessage({ state, step, remaining, current, target }) {
     'character-load-failed': '游戏未能载入所选存档，请检查游戏中的提示。',
     'character-timeout': '等待角色载入超时，队列已停止。',
     'save-copy-mismatch': '游戏载入的存档与手动选择的文件不一致。请导入选中的文件后重试。',
+    'cloud-save-newer': '游戏有更新的云存档。请先在游戏中载入最新存档，再让工具重新读取。',
     'character-mismatch': '游戏中打开的角色与工具所选角色不同。',
     'game-already-open': '请先关闭已打开的游戏，再由工具启动并连接。',
     'bridge-unavailable': '游戏连接未响应。请检查游戏是否已启动。',
     'bridge-build': '游戏运行文件与行动列队组件不兼容，队列未启动。',
+    'bridge-package': '计算器的行动列队组件校验失败。请重新下载计算器。',
     'bridge-override-conflict': '当前汉化或模组加载器使用了独立的游戏入口。行动列队已停止，游戏文件和汉化设置保持原样。',
     'direct-link-failed': '无法链接已安装的游戏。请检查游戏目录权限；跨盘符号链接可能需要 Windows 开发人员模式。',
     'action-changed': '游戏中的行动已停止或被切换，队列已结束。',
@@ -410,11 +426,18 @@ function queueRunMessage({ state, step, remaining, current, target }) {
     busy: '已经有队列正在运行。',
     'invalid-queue': '队列包含无法直接执行的步骤。'
   };
-  const message = messages[state] ? t(messages[state], { step, seconds: Math.max(0, Math.ceil((remaining ?? 0) / 1000)) }) : '';
-  if (current != null && target != null) {
-    return message + ' · ' + t('目标进度 {current} / {target}', { current, target });
+  const messagesShown = [messages[state] && t(messages[state], { step })];
+  const hasGoal = Boolean(goalType || target != null);
+  if (['running', 'paused'].includes(state) && remaining != null) {
+    if (remaining >= 0) messagesShown.push(t(hasGoal ? '最长等待还剩 {time}' : '剩余 {time}', {
+      time: formatXpDuration(remaining / 3600000)
+    }));
+    if (hasGoal) messagesShown.push(estimatedRemaining != null ?
+      t('预计还需 {time}', { time: formatXpDuration(estimatedRemaining / 3600000) }) : t('目标剩余时间估算中'));
+    else if (remaining === -1) messagesShown.push(t('无时限'));
   }
-  return message;
+  if (current != null && target != null) messagesShown.push(t('目标进度 {current} / {target}', { current, target }));
+  return messagesShown.filter(Boolean).join(' · ');
 }
 
 function showQueueRun() {
@@ -482,7 +505,8 @@ function refreshActionQueue() {
   }
   for (const row of byId('queueSteps').rows) {
     const message = row.querySelector('[data-queue-restriction]');
-    const access = queueAccess(actionQueue.targets.get(actionQueue.steps[row.dataset.queueIndex].key));
+    if (!message) continue;
+    const access = queueAccess(actionQueue.targets.get(actionQueue.steps[row.dataset.queueIndex]?.key));
     message.textContent = access.description;
     message.dataset.access = access.state;
   }

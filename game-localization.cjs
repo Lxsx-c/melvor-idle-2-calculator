@@ -9,11 +9,12 @@ const { readBasePackageBytes, readPackedFile, withGamePack, basePackagePath, ori
 const correctedFormatSources = require('./vendor/own-game-format-fixes.json');
 const runtimeTexts = require('./vendor/own-game-runtime-texts.json');
 const { gameAssemblyPath, needsRuntimeLocalization, localizeRuntime } = require('./game-runtime.cjs');
+const { readChineseNames } = require('./game-labels.cjs');
 
-// The current Steam build registers only en_GB in project.binary.
-const localePath = 'Locale/en_GB.po';
+const englishLocalePath = 'Locale/en_GB.po';
+const chineseLocalePath = 'Locale/zh_CN.po';
 const marker = /^# Calculator-zh-CN (?:r\d+ )?[a-f0-9]{32}\r?\n/m;
-const localizationRevision = 'r8';
+const localizationRevision = 'r10';
 const currentMarker = new RegExp('^# Calculator-zh-CN ' + localizationRevision + ' [a-f0-9]{32}\\r?\\n');
 const cookingDifficultyTemplates = [
   '[color=#E9DFC1]Your [color=#FFD16D]Proficiency[/color]: 0[/color]',
@@ -68,17 +69,34 @@ function poText(entry, field) {
   return JSON.parse(match[1]) + (match[2]?.split(/\r?\n/).map(line => JSON.parse(line)).join('') ?? '');
 }
 
-function translateLocale(original, dictionary, id, additional = runtimeTexts) {
+function officialLocaleEntries(source) {
+  const entries = new Map();
+  for (const entry of source.split(/\r?\n(?:[ \t]*\r?\n)+/)) {
+    if (/^#,.*\bfuzzy\b/m.test(entry)) continue;
+    try {
+      const key = poText(entry, 'msgid');
+      if (!key) continue;
+      const translation = poText(entry, 'msgstr') || poText(entry, 'msgstr\\[0\\]');
+      if (!/\p{Script=Han}/u.test(translation)) continue;
+      entries.set(JSON.stringify([poText(entry, 'msgctxt'), key]), translation);
+    } catch { /* Ignore malformed optional translations. */ }
+  }
+  return entries;
+}
+
+function translateLocale(original, dictionary, id, additional = runtimeTexts, official = new Map()) {
   let count = 0;
   const existing = new Set();
   const locale = original.replace(marker, '').split(/(\r?\n(?:[ \t]*\r?\n)+)/).map(entry => {
     try {
       const key = poText(entry, 'msgid');
       if (!key) return entry;
-      existing.add(JSON.stringify([poText(entry, 'msgctxt'), key]));
-      const translation = translatedText(key, dictionary);
+      const identity = JSON.stringify([poText(entry, 'msgctxt'), key]);
+      existing.add(identity);
+      const localized = official.get(identity);
+      const translation = localized && variables(key) === variables(localized) ? localized : translatedText(key, dictionary);
       if (!translation || /^#,.*\bfuzzy\b/m.test(entry)) return entry;
-      const plural = translatedText(poText(entry, 'msgid_plural'), dictionary);
+      const plural = localized ? translation : translatedText(poText(entry, 'msgid_plural'), dictionary);
       const result = entry.replace(/^(msgstr(?:\[(\d+)\])?) "[^\n]*"(?:(?:\r?\n)"[^\n]*")*/gm,
         (_, field, index) => field + ' ' + JSON.stringify(index && index !== '0' && plural ? plural : translation));
       if (result !== entry) count++;
@@ -90,7 +108,8 @@ function translateLocale(original, dictionary, id, additional = runtimeTexts) {
   const extra = [];
   for (const [key, plural, context] of additional) {
     const identity = JSON.stringify([context, key]);
-    const translation = translatedText(key, dictionary);
+    const localized = official.get(identity);
+    const translation = localized && variables(key) === variables(localized) ? localized : translatedText(key, dictionary);
     if (!translation || existing.has(identity)) continue;
     existing.add(identity);
     const fields = context ? ['msgctxt ' + JSON.stringify(context)] : [];
@@ -116,23 +135,23 @@ function localizedSceneReplacements(exe, dictionary) {
   return formattedScenes.flatMap(([name, templates]) => {
     const scene = scenes.find(entry => entry.endsWith('-' + name + '.scn'));
     const result = scene && translateFormattedScene(readPackedFile(exe, scene),
-      name === 'bank_tag_view' ? bankDictionary : sceneDictionary, templates);
+      name === 'bank_tag_view' ? bankDictionary : sceneDictionary, templates, require('./vendor/own-game-zh.json'));
     return result ? [[scene, result]] : [];
   });
 }
 
-function translateFormattedScene(source, dictionary, templates) {
+function translateFormattedScene(source, dictionary, templates, fallback = dictionary) {
   if (source.toString('ascii', 0, 4) !== 'RSRC') return null;
   const bytes = Buffer.from(source);
   let count = 0;
   // These labels format their values before Godot's automatic translation.
   // Rewrite only complete, same-length scene strings so resource offsets stay valid.
   for (const key of templates) {
-    const text = translatedText(key, dictionary);
-    if (!text) continue;
     const original = Buffer.from(key);
+    const text = [translatedText(key, dictionary), translatedText(key, fallback)]
+      .find(value => value && value !== key && Buffer.byteLength(value) <= original.length);
+    if (!text) continue;
     const translation = Buffer.from(text);
-    if (translation.length > original.length) continue;
     for (let offset = source.indexOf(original); offset >= 0; offset = source.indexOf(original, offset + original.length)) {
       if (offset < 8 || source[offset + original.length] !== 0 ||
           source.readUInt32LE(offset - 8) !== 5 || source.readUInt32LE(offset - 4) !== original.length + 1) continue;
@@ -251,12 +270,14 @@ async function gameIsOpen() {
 
 function createGameLocalization(exe, log, isOpen = gameIsOpen) {
   let busy = false;
-  const getLocale = () => readPackedFile(exe, localePath).toString('utf8');
+  const localePath = () => withGamePack(exe, ({ entries }) => entries.has(chineseLocalePath) &&
+    readPackedFile(exe, 'project.binary').includes(Buffer.from(chineseLocalePath)) ? chineseLocalePath : englishLocalePath);
+  const getLocale = resource => readPackedFile(exe, resource).toString('utf8');
   const assembly = gameAssemblyPath(path.dirname(exe));
   function status() {
     if (busy) return 'busy';
     try {
-      const locale = getLocale();
+      const locale = getLocale(localePath());
       if (currentMarker.test(locale) && !needsRuntimeLocalization(fs.readFileSync(assembly))) return 'installed';
       return marker.test(locale) ? 'outdated' : 'available';
     } catch {
@@ -275,19 +296,28 @@ function createGameLocalization(exe, log, isOpen = gameIsOpen) {
     try {
       if (await isOpen()) return { state: 'game-open' };
       const before = await files.stat(exe);
-      const original = getLocale();
+      const selectedLocale = localePath();
+      const original = getLocale(selectedLocale);
       const runtimeBefore = await files.stat(assembly);
       const originalRuntime = await files.readFile(assembly);
       const runtime = localizeRuntime(originalRuntime);
       if (currentMarker.test(original) && !runtime) return { state: 'installed' };
       const id = crypto.randomBytes(16).toString('hex');
-      const dictionary = require('./vendor/own-game-zh.json');
-      const locale = translateLocale(original, dictionary, id);
+      const own = require('./vendor/own-game-zh.json');
+      let official = new Map();
+      let names = new Map();
+      try {
+        official = officialLocaleEntries(getLocale(chineseLocalePath));
+        names = readChineseNames(exe);
+      } catch { /* Older versions may ship no Chinese catalog. */ }
+      const dictionary = { ...own, ...Object.fromEntries([...names].flatMap(([key, { name }]) =>
+        variables(key) === variables(name) ? [[key, name]] : [])) };
+      const locale = translateLocale(original, own, id, runtimeTexts, official);
       const originalData = readBasePackageBytes(exe);
       const data = translateBasePackage(originalData, dictionary);
       if (!locale.count && !data.count) return { state: 'unsupported' };
       temporary = path.join(path.dirname(exe), '.calculator-zh-stage-' + id + '.tmp');
-      const replacements = [[localePath, locale.bytes], [basePackagePath, data.bytes]];
+      const replacements = [[selectedLocale, locale.bytes], [basePackagePath, data.bytes]];
       let sceneCount = 0;
       for (const [scene, translated] of localizedSceneReplacements(exe, dictionary)) {
         replacements.push([scene, translated.bytes]);
@@ -333,4 +363,4 @@ function createGameLocalization(exe, log, isOpen = gameIsOpen) {
   return { status, install };
 }
 
-module.exports = { createGameLocalization, translateLocale, translateBasePackage, translateCookingDifficultyScene, localizedSceneReplacements };
+module.exports = { createGameLocalization, translateLocale, officialLocaleEntries, translateBasePackage, translateCookingDifficultyScene, localizedSceneReplacements };

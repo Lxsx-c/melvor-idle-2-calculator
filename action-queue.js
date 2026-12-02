@@ -122,12 +122,20 @@ function queueForecast(steps, character, catalogue, targets) {
   let canProjectStock = Boolean(actor?.characterId);
   return steps.map(({ key, minutes, goal }) => {
     const limit = minutes > 0 ? minutes * 60 : null;
+    const target = targets.get(key);
+    const fallback = !goal && limit !== null ? { seconds: limit, uncertain: true } :
+      { reason: !goal ? '无时限' : '暂无法估算' };
+    if (canProjectStock) {
+      const access = queueAccess(target, actor);
+      if (access.state === 'locked') {
+        canProjectStock = false;
+        return { reason: '预计尚未解锁', detail: access.description, blocked: true };
+      }
+    }
     if (!goal && limit === null) {
       canProjectStock = false;
-      return { reason: '无时限' };
+      return fallback;
     }
-    const target = targets.get(key);
-    const fallback = !goal ? { seconds: limit } : { reason: '暂无法估算' };
     if (!canProjectStock || !target?.action.costs || !(actor.levels[target.skill] > 0)) {
       canProjectStock = false;
       return fallback;
@@ -179,9 +187,16 @@ function queueForecast(steps, character, catalogue, targets) {
       canProjectStock = false;
       const stockBound = cycles > stockCycles ? durationForCycles(stockCycles) : Infinity;
       const seconds = Math.min(stockBound, limit ?? Infinity);
-      return { seconds: Number.isFinite(seconds) ? seconds : undefined,
-        reason: stockBound <= (limit ?? Infinity) && Number.isFinite(stockBound) ? '预计材料不足' :
-          limit !== null ? '预计到时仍未达标' : '暂无法估算' };
+      const shortage = stockBound <= (limit ?? Infinity) && Number.isFinite(stockBound);
+      const missing = shortage ? model.inputs.filter(input =>
+        model.inputStockCycles.get((input.currency ? 'currency:' : 'item:') + input.id) < cycles).map(input => {
+        const balance = (input.currency ? actor.currencies : actor.stock)[input.id] ?? 0;
+        const needed = model.inputRequired(input.qty, Number.isFinite(cycles) ? cycles : 1);
+        const difference = needed - balance;
+        return { ...input, missing: Math.max(0, Math.ceil(difference - Math.max(needed, balance) * Number.EPSILON * 4)) };
+      }) : [];
+      return { seconds: Number.isFinite(seconds) ? seconds : undefined, blocked: shortage || Number.isFinite(expected), missing,
+        reason: shortage ? '预计材料不足' : limit !== null ? '预计到时仍未达标' : '暂无法估算' };
     }
     for (const input of model.inputs) {
       const balances = input.currency ? actor.currencies : actor.stock;
@@ -274,7 +289,7 @@ const queueBusy = () => ['connecting', 'switching', 'running', 'paused', 'cancel
 function queueCanRun(step) {
   const target = actionQueue.targets.get(step.key);
   // The game checks unlocks at the start of each step, after earlier steps may have met them.
-  return validQueueStep(step) && profile?.characterId && actionQueue.status.skills?.includes(target?.skill);
+  return validQueueStep(step) && profile?.characterId && !profile.unverified && actionQueue.status.skills?.includes(target?.skill);
 }
 
 function selectedQueueTarget() {
@@ -356,13 +371,26 @@ function updateQueueTotal() {
   hint.dataset.access = access?.state ?? '';
   byId('queueStart').disabled = busy || queueStatusStale || (steps.length ? !valid || !steps.every(queueCanRun) : !queueCanRun(draft));
   byId('queueTotal').hidden = !valid;
-  const key = JSON.stringify(steps);
+  const key = JSON.stringify([steps, uiLanguage]);
   if (actionQueue.forecastKey !== key || (!busy && actionQueue.forecastProfile !== profile)) {
     actionQueue.forecastKey = key;
     actionQueue.forecastProfile = profile;
     actionQueue.forecast = queueForecast(steps, profile, catalog, actionQueue.targets);
   }
   const forecast = actionQueue.forecast;
+  const warnings = forecast.flatMap((estimate, index) => estimate.blocked ? [create('li', t('第 {step} 步：{detail}', {
+    step: index + 1,
+    detail: [t(estimate.reason), estimate.detail, ...(estimate.missing ?? []).map(input => {
+      const name = input.currency ? shopCurrencyName(input.id) : gameName(catalog.items[input.id]) ?? input.id;
+      return input.missing ? name + ' × ' + fullNumber(input.missing) : name;
+    })].filter(Boolean).join(' · ')
+  }))] : []);
+  const preflight = byId('queuePreflight');
+  preflight.hidden = !steps.length || !profile?.characterId;
+  byId('queuePreflightIssues').replaceChildren(...warnings);
+  byId('queuePreflightResult').textContent = t(warnings.length ? '以下步骤预计会中断：' :
+    forecast.some(estimate => estimate.reason || estimate.uncertain) ? '部分步骤暂无法确认，请检查游戏内条件。' :
+      '按当前存档，未发现会中断的步骤。');
   for (const row of byId('queueSteps').rows) {
     const estimate = forecast[row.dataset.queueIndex];
     const duration = Number.isFinite(estimate?.seconds) ? formatXpDuration(estimate.seconds / 3600) : '';
@@ -410,10 +438,10 @@ function queueRunMessage({ state, step, remaining, current, target, goalType, es
     'bridge-package': '计算器的行动列队组件校验失败。请重新下载计算器。',
     'bridge-override-conflict': '当前汉化或模组加载器使用了独立的游戏入口。行动列队已停止，游戏文件和汉化设置保持原样。',
     'direct-link-failed': '无法链接已安装的游戏。请检查游戏目录权限；跨盘符号链接可能需要 Windows 开发人员模式。',
-    'action-changed': '游戏中的行动已停止或被切换，队列已结束。',
+    'action-changed': '游戏中的第 {step} 步已停止或被切换。',
     'game-error': '游戏未能执行第 {step} 步。',
     locked: '游戏判定第 {step} 步尚未解锁。',
-    materials: '第 {step} 步缺少开工材料，队列已结束。',
+    materials: '第 {step} 步缺少开工材料，补齐后可继续。',
     'hunting-trap': '第 {step} 步无法开始狩猎。请在游戏中检查陷阱设置和库存。',
     'goal-timeout': '第 {step} 步已到最长等待时间，目标尚未达成。',
     'goal-product-unavailable': '第 {step} 步在游戏当前的奖励模式下无法产出目标物品，队列已停止。',
@@ -424,6 +452,7 @@ function queueRunMessage({ state, step, remaining, current, target, goalType, es
     'restart-failed': '无法重启游戏。请在电脑上检查游戏窗口。',
     failed: '队列执行失败。',
     busy: '已经有队列正在运行。',
+    'queue-changed': '队列或角色已变化，请刷新后重试。',
     'invalid-queue': '队列包含无法直接执行的步骤。'
   };
   const messagesShown = [messages[state] && t(messages[state], { step })];
@@ -448,6 +477,8 @@ function showQueueRun() {
   byId('queueCancel').hidden = !queueBusy();
   byId('queueCancel').disabled = queueCommandPending || ['cancelling', 'restarting'].includes(actionQueue.status.state);
   const status = actionQueue.status;
+  byId('queueResume').hidden = !status.resumeId || queueBusy();
+  byId('queueResume').disabled = queueStatusStale || queueCommandPending;
   const message = queueStatusStale ? t('暂时无法读取挂机状态，正在重试。') : queueRunMessage(status);
   const target = actionQueue.targets.get(status.stepKey);
   const step = !queueStatusStale && queueBusy() && status.step && status.totalSteps;
@@ -873,12 +904,19 @@ function initActionQueue(catalog) {
   byId('queueCancel').addEventListener('click', () => {
     if (queueBusy() && !queueCommandPending) void sendQueueCommand('cancel');
   });
+  byId('queueResume').addEventListener('click', () => {
+    if (actionQueue.status.resumeId && !queueBusy() && !queueCommandPending) {
+      void sendQueueCommand('resume', { resumeId: actionQueue.status.resumeId });
+    }
+  });
   if (!byId('queuePage').hidden) void pollQueueRun();
   setInterval(() => { if (!byId('queuePage').hidden || queueBusy()) void pollQueueRun(); }, 700);
 }
 
 async function startQueue(steps, repeat) {
   if (queueBusy() || queueStatusStale || !steps.length || !steps.every(queueCanRun)) return;
+  const warning = queueForecast(steps, profile, catalog, actionQueue.targets).findIndex(estimate => estimate.blocked);
+  if (warning >= 0 && !confirm(t('开工检查预计第 {step} 步会中断。仍要开始吗？', { step: warning + 1 }))) return;
   actionQueue.status = { ...actionQueue.status, state: 'switching', step: 1 };
   await sendQueueCommand('start', { steps, character: profile.name, characterId: profile.characterId, repeat });
 }

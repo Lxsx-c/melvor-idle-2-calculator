@@ -13,6 +13,26 @@ const targets = new Map([
 ]);
 const steps = [...targets.keys()].map(key => ({ key, minutes: 10 }));
 
+test('a blocked queue resumes at the failed step and rejects a stale checkpoint', async () => {
+  const attempted = [];
+  const bridge = { connect: async () => {}, send: async (operation, { target }) => {
+    if (operation === 'inspect') return 'completed';
+    attempted.push(target);
+    return attempted.length === 2 ? 'materials' : 'started';
+  } };
+  const runner = createActionRunner(bridge, targets, { wait: async () => {} });
+  runner.start(steps, 'Player', false);
+  await turn();
+  assert.equal(runner.status().state, 'materials');
+  assert.equal(runner.status().step, 2);
+  const { resumeId } = runner.status();
+  assert.throws(() => runner.resume('stale'), /queue-changed/);
+  runner.resume(resumeId);
+  await turn();
+  assert.equal(runner.status().state, 'completed');
+  assert.deepEqual(attempted, ['MelvorBase:YewTree', 'MelvorBase:ShallowPools', 'MelvorBase:ShallowPools']);
+});
+
 test('the game bridge rejects an unrecognized assembly even when its size matches', async t => {
   const game = await fs.mkdtemp(path.join(os.tmpdir(), 'melvor-bridge-runtime-test-'));
   t.after(() => fs.rm(game, { recursive: true, force: true }));

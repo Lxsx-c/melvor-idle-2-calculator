@@ -675,14 +675,16 @@ function renderSaveRefreshStatus() {
 
 function renderProfileNotice() {
   const notice = byId('profileNotice');
-  notice.hidden = !profileReadError && !profileRenderErrors.size;
   const panels = [...profileRenderErrors].map(section => t(profileSections[section])).join(' · ');
-  notice.textContent = profileReadError
+  const message = profileReadError
     ? [
       t(profileReadError),
       profile?.characterId && t('当前仍显示上次读取的角色：{name}。', { name: profile.name })
     ].filter(Boolean).join(' ')
     : panels ? t(profile?.characterId ? '角色已读取，部分板块显示失败：{panels}' : '部分板块显示失败：{panels}', { panels }) : '';
+  const compatibility = profile?.unverified && t('新存档格式已读取可识别的数据，计算结果可能不完整。');
+  notice.textContent = [message, compatibility].filter(Boolean).join(' ');
+  notice.hidden = !notice.textContent;
 }
 
 function noteProfileReadFailure(error, automatic) {
@@ -903,6 +905,7 @@ async function init() {
     });
     const dataNotes = [];
     if (catalog.dataSource === 'selected-file') dataNotes.push(t('正在使用手动选择的游戏文件。'));
+    if (catalog.dataSource === 'last-readable-build') dataNotes.push(t('当前游戏数据暂无法读取，暂按上次可用数据估算。'));
     if (catalog.checksumMismatch) dataNotes.push(t('游戏数据校验值不同。收益按可读取的配方估算。'));
     byId('dataNotice').textContent = dataNotes.join(' ');
     byId('dataNotice').hidden = !dataNotes.length;

@@ -7,25 +7,40 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   let controller;
   let queueTask;
   let restartTask;
+  let checkpoint;
   let status = { state: 'idle', skills: directQueueSkills };
   const setStatus = (state, detail = {}) => { status = { state, skills: directQueueSkills, ...detail }; };
 
-  async function run(steps, character, characterId, saveHash, repeat, signal) {
+  async function run(steps, character, characterId, saveHash, repeat, signal, resume) {
     const totalSteps = steps.length;
-    let round = 0;
+    let round = (resume?.round ?? 1) - 1;
     setStatus('connecting', { totalSteps });
     await bridge.connect(signal);
     let ranStep;
     do {
       round++;
-      ranStep = false;
-      for (const [index, step] of steps.entries()) {
+      ranStep = resume?.ranStep ?? false;
+      for (let index = resume?.index ?? 0; index < steps.length; index++) {
+        const step = resume?.step ?? steps[index];
+        resume = undefined;
         const stepNumber = index + 1;
         const runStep = { step: stepNumber, totalSteps, round, stepKey: step.key, goalType: step.goal?.type };
         const lease = randomUUID();
         let mayOwnAction = false;
         let started = false;
         let characterDeadline;
+        let latestProgress;
+        function interrupted(state) {
+          checkpoint = { id: randomUUID(), steps, character, characterId, saveHash, repeat, index, round, step, ranStep };
+          if (latestProgress?.current !== undefined && ['item', 'spent', 'recipes'].includes(step.goal?.type)) {
+            const value = Math.max(1, (latestProgress.target ?? step.goal.value) - latestProgress.current);
+            checkpoint.step = { ...step, goal: { ...step.goal, value } };
+          }
+          if (!step.goal && latestProgress?.remaining > 0) {
+            checkpoint.step = { ...step, minutes: Math.ceil(latestProgress.remaining / 60000) };
+          }
+          setStatus(state, { ...runStep, resumeId: checkpoint.id });
+        }
         try {
           setStatus('switching', runStep);
           while (true) {
@@ -45,7 +60,10 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             mayOwnAction = false;
             if (result === 'completed') break;
             setStatus(result, runStep);
-            if (!['character-required', 'character-loading', 'character-mismatch', 'paused'].includes(result)) return;
+            if (!['character-required', 'character-loading', 'character-mismatch', 'paused'].includes(result)) {
+              if (['materials', 'locked', 'hunting-trap', 'action-in-use'].includes(result)) interrupted(result);
+              return;
+            }
             if (result === 'paused') {
               characterDeadline = undefined;
               await wait(2000, undefined, { signal });
@@ -70,6 +88,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               const target = progress[4] == null ? undefined : Number(progress[4]);
               const sampled = now();
               const remaining = Number(progress[2]);
+              latestProgress = { current, target, remaining };
               if (initial !== undefined && status.state === 'running' && progress[1] === 'running') {
                 activeElapsed += remaining >= 0 && status.remaining >= remaining ?
                   status.remaining - remaining : Math.max(0, sampled - lastSample);
@@ -85,9 +104,16 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             }
             if (['completed', 'action-changed', 'goal-timeout', 'goal-product-unavailable'].includes(next)) mayOwnAction = false;
             if (next === 'completed') break;
-            setStatus(next, runStep);
+            if (['action-changed', 'goal-timeout', 'goal-product-unavailable', 'game-error'].includes(next)) interrupted(next);
+            else setStatus(next, runStep);
             return;
           }
+        } catch (error) {
+          if (!signal.aborted && (error.message === 'bridge-unavailable' || started)) {
+            interrupted(error.message === 'bridge-unavailable' ? 'bridge-unavailable' : 'failed');
+            return;
+          }
+          throw error;
         } finally {
           if (mayOwnAction) {
             if (signal.aborted) setStatus('cancelling', runStep);
@@ -103,16 +129,40 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
     setStatus('completed', { totalSteps, round });
   }
 
+  function launch(steps, character, repeat, characterId, saveHash, resume) {
+    checkpoint = undefined;
+    controller = new AbortController();
+    const { signal } = controller;
+    queueTask = run(steps, character, characterId, saveHash, repeat === true, signal, resume).catch(error => {
+      const known = ['game-already-open', 'bridge-unavailable', 'bridge-build', 'bridge-package',
+        'bridge-override-conflict', 'direct-link-failed'];
+      if (status.state !== 'cancel-unconfirmed') {
+        if (!signal.aborted && resume) checkpoint = resume;
+        setStatus(signal.aborted ? 'cancelled' : known.includes(error.message) ? error.message : 'failed',
+          checkpoint ? { step: checkpoint.index + 1, stepKey: checkpoint.step.key, totalSteps: steps.length,
+            round: checkpoint.round, resumeId: checkpoint.id } : {});
+      }
+    }).finally(() => { controller = undefined; queueTask = undefined; });
+    return status;
+  }
+
   return {
     status: () => restartTask ? { state: 'restarting', skills: directQueueSkills } : status,
     active: () => Boolean(controller || restartTask),
     restart: typeof bridge.restart === 'function' ? () => {
       if (restartTask) throw new Error('busy');
+      checkpoint = undefined;
       controller?.abort();
       restartTask = Promise.resolve(queueTask).then(() => bridge.restart(AbortSignal.timeout(100000)))
         .then(() => setStatus('game-restarted'), () => setStatus('restart-failed'))
         .finally(() => { restartTask = undefined; });
     } : undefined,
+    resume(id) {
+      if (controller || restartTask) throw new Error('busy');
+      if (!checkpoint || checkpoint.id !== id) throw new Error('queue-changed');
+      const { steps, character, repeat, characterId, saveHash } = checkpoint;
+      return launch(steps, character, repeat, characterId, saveHash, checkpoint);
+    },
     start(steps, character, repeat, characterId, saveHash) {
       if (controller || restartTask) throw new Error('busy');
       if (typeof character !== 'string' || !character.trim() || character.length > 120 ||
@@ -140,16 +190,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         const { skill, target } = definition;
         return { key: step.key, skill, target, minutes: step.minutes, ...(goal && { goal }) };
       });
-      controller = new AbortController();
-      const { signal } = controller;
-      queueTask = run(actions, character, characterId, saveHash, repeat === true, signal).catch(error => {
-        const known = ['game-already-open', 'bridge-unavailable', 'bridge-build', 'bridge-package',
-          'bridge-override-conflict', 'direct-link-failed'];
-        if (status.state !== 'cancel-unconfirmed') {
-          setStatus(signal.aborted ? 'cancelled' : known.includes(error.message) ? error.message : 'failed');
-        }
-      }).finally(() => { controller = undefined; queueTask = undefined; });
-      return status;
+      return launch(actions, character, repeat, characterId, saveHash);
     },
     cancel() { controller?.abort(); }
   };

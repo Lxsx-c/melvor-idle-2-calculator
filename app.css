@@ -805,3 +805,9 @@ td .xp-progress { min-width: 10rem; }
 .queue-drag-preview td { border-bottom: 0; }
 #queueAction { width: min(24rem, 100%); }
 
+.queue-preflight, #xpSupplyPlanner { margin-block-start: .8rem; padding: .65rem .8rem; border: 1px solid var(--line); border-radius: .6rem; }
+.queue-preflight p, #xpSupplyResult p { margin-block: .35rem; }
+.queue-preflight ul { margin-block: .35rem 0; }
+.queue-preflight ul:empty { display: none; }
+#xpSupplyPlanner label { display: grid; gap: .35rem; justify-items: start; margin-block: .65rem; }
+#xpSupplyPlanner select { max-width: 100%; }

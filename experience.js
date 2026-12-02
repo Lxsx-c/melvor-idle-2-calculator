@@ -79,6 +79,12 @@ function initExperience(catalog) {
     renderExperience();
     queuePreferences();
   });
+  const supply = byId('xpSupplyPlanner');
+  supply.addEventListener('toggle', () => { if (supply.open) renderXpSupplyPlan(xpView.supplyGoal, xpView.supplyPreferred); });
+  byId('xpSupplyAction').addEventListener('change', event => {
+    event.target.dataset.recipe = event.target.value;
+    renderXpSupplyPlan(xpView.supplyGoal, xpView.supplyPreferred);
+  });
 }
 
 function bindExperienceGoalInputs(prefix, selection, render) {
@@ -323,6 +329,69 @@ function renderExperienceGoalSummary(container, goal, labels, notes) {
   if (notes.length) container.append(create('p', notes.join(' · '), 'muted'));
 }
 
+function renderXpSupplyPlan(goal, preferred) {
+  const details = byId('xpSupplyPlanner');
+  const choice = byId('xpSupplyAction');
+  const output = byId('xpSupplyResult');
+  const { catalog, character, skill } = xpView;
+  const actor = { ...character, xpBonuses: experienceBonuses(), keep: [] };
+  const candidates = goal?.remaining > 0 && actor.characterId ? catalog.xpActions.filter(action =>
+    action.skill === skill && action.costs?.length && recipeGoalAvailable(actionQueue.targets.get(action.id))) : [];
+  details.hidden = !candidates.length;
+  if (details.hidden || !details.open || !productionView?.index) return;
+  const recipes = candidates.flatMap(action => {
+    if (queueAccess(actionQueue.targets.get(action.id), actor).state !== 'unlocked') return [];
+    const model = productionCycle(action, actor, catalog);
+    const plan = model?.planXp?.(goal.remaining);
+    return Number.isSafeInteger(plan?.attempts) && plan.totalHours > 0 && Number.isFinite(plan.totalHours)
+      ? [{ action, model, plan }] : [];
+  });
+  const selected = recipes.find(recipe => recipe.action.id === choice.dataset.recipe) ??
+    recipes.find(recipe => recipe.action.id === preferred) ?? recipes[0];
+  choice.replaceChildren(...recipes.map(({ action }) => new Option(experienceActionName(action), action.id)));
+  if (selected) choice.value = selected.action.id;
+  choice.disabled = !selected;
+  output.replaceChildren();
+  if (!selected) {
+    output.textContent = t('没有符合条件的练级配方。');
+    return;
+  }
+  const { model, plan, action } = selected;
+  const costs = model.inputs.map(input => {
+    const required = Math.ceil(model.inputRequired(input.qty, plan.attempts));
+    const available = (input.currency ? actor.currencies : actor.stock)?.[input.id] ?? 0;
+    return { ...input, required, missing: Math.max(0, required - available) };
+  });
+  const shopping = new Map(costs.filter(cost => !cost.currency).map(cost => [cost.id, cost.required]));
+  const materials = planProduction(catalog, actor, productionView.index, null, 0, true, productionCycle, { shopping, allowPurchases: false });
+  const preparation = materials.steps.reduce((total, step) => total + step.seconds, 0);
+  const outstanding = [...materials.missing.map(queueItemName), ...costs.filter(cost => cost.currency && cost.missing)
+    .map(cost => shopCurrencyName(cost.id))];
+  output.append(create('p', t('预计尝试 {count} 次 · 练级 {training} · 备料 {gathering}', {
+    count: fullNumber(plan.attempts), training: formatXpDuration(plan.totalHours), gathering: formatXpDuration(preparation / 3600)
+  })));
+  if (!outstanding.length) output.append(create('p', t('备料与练级合计 {time}', { time: formatXpDuration(plan.totalHours + preparation / 3600) })));
+  const list = create('ul');
+  for (const cost of costs) {
+    const item = cost.currency ? shopCurrencyName(cost.id) : queueItemName(cost.id);
+    list.append(create('li', t('{item}：预计需 {total}，扣除库存后缺 {missing}', {
+      item, total: fullNumber(cost.required), missing: fullNumber(cost.missing)
+    })));
+  }
+  output.append(list);
+  if (materials.steps.length) {
+    const steps = create('ol');
+    for (const step of materials.steps) steps.append(create('li', productionStepName(step) + ' · ' + formatXpDuration(step.seconds / 3600)));
+    output.append(steps);
+  }
+  if (outstanding.length) {
+    output.append(create('p', t('以下资源需另行准备：{items}', { items: outstanding.join(' · ') })));
+  } else {
+    output.append(queuePlanControl([...productionQueueSteps(materials),
+      { key: action.id, minutes: 0, goal: { type: 'level', value: goal.target } }], '将备料与练级加入行动列队'));
+  }
+}
+
 function renderExperience() {
   if (!xpView?.character) return;
   const { catalog, character } = xpView;
@@ -378,6 +447,9 @@ function renderExperience() {
   }
   const choice = selectExperienceAction(rows, goal, ignoreStock);
   if (!ignoreStock) renderExperienceGoal(goal, choice.row, choice.unavailable);
+  xpView.supplyGoal = ignoreStock ? null : goal;
+  xpView.supplyPreferred = choice.row?.action.id;
+  renderXpSupplyPlan(xpView.supplyGoal, xpView.supplyPreferred);
   updateSkillTraining({ ...character, xpBonuses: experienceBonuses() }, {
     skill: selected, hours: experienceCandidateHours, goal: ignoreStock ? null : goal, ignoreStock,
     actionId: choice.unavailable ? '' : experienceActionChoices()[selected],

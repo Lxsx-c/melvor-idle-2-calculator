@@ -13,7 +13,12 @@ const priorLocalizedRuntime = 'be3448992183315f9be43e2a91fdf3902a48bba5aaf58de8a
 const localizedRuntime = '4a879988d738cfd907c13f6b9af4d57d95ab29822db640c5e9355a7dd5fcaf69';
 const agilityLocalizedRuntime = 'd5df42e7c432c2517b1767e377c9e98eb97ed4b8b36b5e59cc8b8f13661be771';
 const trackingLocalizedRuntime = '1fa2c53e323961940003f5f51c34e115f09c40f5e975fb2f199c846d1e40ae99';
+const build27079290Size = 11856272;
+const build27079290Runtime = '271ed922ff06cf5e73aa2f974ecf3672f1fabff145bea1d595e128d9dcefdde6';
+const build27079290Localized = '117449674266c77c96984b4c70e9f814bd95c8a834747cea679eb148441f2534';
 const queueRuntimes = new Map([
+  [build27079290Runtime, build27079290Size],
+  [build27079290Localized, build27079290Size],
   ['0a5a9fff320aaaff781816dee0eee938d61d14982ba7f4523dd8ca31d95f27a9', 11732368],
   [currentRuntime, runtimeSize],
   [priorLocalizedRuntime, priorLocalizedSize],
@@ -22,7 +27,8 @@ const queueRuntimes = new Map([
   [trackingLocalizedRuntime, localizedSize]
 ]);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const localizableRuntimes = new Map([[runtimeSize, currentRuntime], [priorLocalizedSize, priorLocalizedRuntime]]);
+const localizableRuntimes = new Map([[runtimeSize, currentRuntime], [priorLocalizedSize, priorLocalizedRuntime],
+  [build27079290Size, build27079290Runtime]]);
 function needsRuntimeLocalization(original) {
   const hash = localizableRuntimes.get(original.length);
   return hash ? digest(original) === hash :
@@ -31,6 +37,12 @@ function needsRuntimeLocalization(original) {
 
 function localizeRuntime(original) {
   if (!needsRuntimeLocalization(original)) return undefined;
+  if (original.length === build27079290Size) {
+    const localized = Buffer.from(original);
+    replaceRuntimeText(localized, '{0:N0} Skill XP', '{0:N0}技能经验值');
+    if (digest(localized) !== build27079290Localized) throw Error('runtime-patch-invalid');
+    return localized;
+  }
   const previous = original.length === runtimeSize
     ? applyRuntimeDelta(original, require('./vendor/game-runtime-zh-26886380.json').data,
       currentRuntime, priorLocalizedRuntime, priorLocalizedSize)

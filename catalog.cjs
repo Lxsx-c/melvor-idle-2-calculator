@@ -605,6 +605,20 @@ function makeCatalog(data) {
   const shopConfig = data.EntityConfig['MelvorBase:Shop'];
   const shopCategories = index('ShopCategory');
   const shopSections = index('ShopSubcategory');
+  const shopPurchases = index('ShopPurchase');
+  const productionPurchases = [...registered(shopConfig?.Purchases)].flatMap(id => {
+    const purchase = shopPurchases.get(id);
+    const section = shopSections.get(localId(purchase?.Subcategory));
+    const category = shopCategories.get(localId(section?.Category));
+    if (!purchase?.AllowBulkPurchase || purchase.DefaultBuyLimit !== 0 || purchase.Provides?.Bonuses ||
+        purchase.Provides?.Currencies?.length) return [];
+    const rewards = (purchase.Provides?.Items ?? []).map(row => [localId(row.Item), row.Quantity, 1]);
+    const costs = itemCosts(purchase.Costs);
+    const currencies = currencyCosts(purchase.Costs);
+    if (rewards.length !== 1 || !items[rewards[0][0]] || !(rewards[0][1] > 0) || !costs.length && !currencies.length) return [];
+    return [{ id: 'ShopPurchase:' + id, kind: 'ShopPurchase', item: rewards[0][0], name: purchase.DisplayName,
+      costs, currencyCosts: currencies, rewards, requirementGroups: requirementGroups(category, section, purchase) }];
+  });
   const agilityShop = shopCategories.get('AgilityUpgrades');
   const agilitySections = new Set([...registered(shopConfig?.Subcategories)].filter(id =>
     localId(shopSections.get(id)?.Category) === 'AgilityUpgrades'));
@@ -754,7 +768,7 @@ function makeCatalog(data) {
       ...(action.events ?? []).map(row => row.item), ...(action.modeProducts ?? []), action.ore?.[0],
       action.bar, action.stone, action.essence, action.junk].filter(id => items[id]))];
   }
-  return { items, actions, itemUpgrades, ...makeItemDetails(data), ...makeCombatTargets(data, items, combatAttacks), combatSlots, combatSpells, combatSupplies, combatModel, statisticSubjects, skillToolSlots, skillShop,
+  return { items, actions, itemUpgrades, productionPurchases, ...makeItemDetails(data), ...makeCombatTargets(data, items, combatAttacks), combatSlots, combatSpells, combatSupplies, combatModel, statisticSubjects, skillToolSlots, skillShop,
     skills: SKILLS, xpActions, xpSkills: XP_SKILLS, xpSkillData, actionCategoryOrder, shopModifiers, astrologyModifiers,
     petModifiers, equipmentSets, mastery, bonfires, sacrificialAnvil, astralOfferings, questGuide: makeQuestGuide(data) };
 }

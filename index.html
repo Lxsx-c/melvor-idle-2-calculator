@@ -374,6 +374,11 @@
             <label>额外经验加成 %<input id="xpBonus" type="number" min="-99" max="1000" step="any" value="0"></label>
           </div>
           <div id="xpGoalOverview"></div>
+          <details id="xpSupplyPlanner" hidden>
+            <summary>备料与练级计划</summary>
+            <label>练级配方<select id="xpSupplyAction"></select></label>
+            <div id="xpSupplyResult" class="muted"></div>
+          </details>
         </div>
         <p id="xpEmpty" class="muted"></p>
         <div id="xpTable" class="scroll" role="region" aria-labelledby="xpDetailHeading" tabindex="0" hidden><table>
@@ -581,12 +586,18 @@
         </form>
       </dialog>
       <p id="queueTotal" class="muted" hidden></p>
+      <section id="queuePreflight" class="queue-preflight" aria-labelledby="queuePreflightTitle" hidden>
+        <strong id="queuePreflightTitle">开工检查</strong>
+        <p id="queuePreflightResult" class="muted"></p>
+        <ul id="queuePreflightIssues"></ul>
+      </section>
       <p id="queueWebNote" class="muted" hidden>网页版可保存计划，执行队列请使用 Windows 桌面版。</p>
       <p id="queueWebRemoteStatus" class="muted" role="status" hidden></p>
       <p id="queueBridgeUnavailable" class="muted" hidden>无法使用直接挂机，请检查工具安装并重新打开工具。</p>
       <div id="queueNative" hidden>
         <div class="inputs">
           <button type="button" id="queueStart" disabled>开始挂机</button>
+          <button type="button" id="queueResume" hidden>从中断处继续</button>
           <button type="button" id="queueCancel" hidden>取消队列</button>
         </div>
         <p class="muted">开始挂机后，工具会打开游戏并自动载入所选角色。如果游戏找不到该存档，请在游戏内载入。</p>

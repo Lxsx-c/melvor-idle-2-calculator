@@ -57,7 +57,7 @@ test('game data without locale resources still gets bundled names for known item
   assert.equal(items.ModItem.names.zh, undefined);
 });
 
-test('tool labels prefer the same first-party translation used by the game patch', () => {
+test('tool labels prefer the official game translation and fill missing terms from the calculator', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'game-labels.cjs'), 'utf8');
   const dictionary = require('../vendor/own-game-zh.json');
   const context = {
@@ -76,6 +76,6 @@ test('tool labels prefer the same first-party translation used by the game patch
   context.module.exports.addGameLabels('.', 'test', catalog, {
     groups: [], upgrades: [], referenceUpgrades: [], currencies: {}
   }, false, 'test.exe');
-  assert.equal(item.names.zh, dictionary['Oak Log']);
-  assert.equal(action.names.zh, dictionary['Oak Log'] + ' · ' + dictionary['Normal Tree']);
+  assert.equal(item.names.zh, '橡木');
+  assert.equal(action.names.zh, '橡木 · ' + dictionary['Normal Tree']);
 });

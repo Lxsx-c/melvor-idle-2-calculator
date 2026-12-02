@@ -3,7 +3,14 @@ const { levelFor } = require('./xp-progress.js');
 
 const textDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const BANK_TAB_ICON_VERSION = 32;
+const LAST_VERIFIED_SAVE_VERSION = 33;
 const MAX_SAVE_BYTES = 32 * 1024 * 1024;
+
+function unsupportedSaveVersion() {
+  const error = new Error('此存档版本暂不支持，请检查工具是否有更新。');
+  error.code = 'UNSUPPORTED_SAVE_VERSION';
+  return error;
+}
 
 class SaveCursor {
   constructor(buffer) {
@@ -58,11 +65,7 @@ class SaveCursor {
 function parseHeader(data) {
   const reader = new SaveCursor(data);
   const version = reader.int();
-  if (version !== 31 && version !== BANK_TAB_ICON_VERSION) {
-    const error = new Error('此存档版本暂不支持。请先用当前游戏保存一次。');
-    error.code = 'UNSUPPORTED_SAVE_VERSION';
-    throw error;
-  }
+  if (version < 31 || version > 1000) throw unsupportedSaveVersion();
   const characterId = Array.from(reader.take(16), byte => byte.toString(16).padStart(2, '0')).join('');
   const name = reader.string();
   reader.string();
@@ -72,12 +75,24 @@ function parseHeader(data) {
   const gp = Number(reader.long());
   const slayerCoins = Number(reader.long());
   reader.byte();
-  return { version, name, characterId, totalLevel, currencies: { GoldPieces: gp, SlayerCoins: slayerCoins }, reader };
+  const unverified = version > LAST_VERIFIED_SAVE_VERSION;
+  if (unverified && (!name.trim() || name.length > 120 || !/[1-9a-f]/.test(characterId) ||
+      totalLevel < 1 || totalLevel > 100000 || !Number.isSafeInteger(gp) || !Number.isSafeInteger(slayerCoins))) {
+    throw unsupportedSaveVersion();
+  }
+  return { version, name, characterId, totalLevel, ...(unverified && { unverified }),
+    currencies: { GoldPieces: gp, SlayerCoins: slayerCoins }, reader };
 }
 
 function readBank(reader, version) {
   const stock = Object.create(null);
   const keep = new Set();
+  const unverified = version > LAST_VERIFIED_SAVE_VERSION;
+  const readItemId = () => {
+    const id = reader.string();
+    if (unverified && !/^[\w.-]+:[\w.-]+$/.test(id)) throw unsupportedSaveVersion();
+    return localId(id);
+  };
   reader.int();
   const tabs = reader.count(100);
   for (let tab = 0; tab < tabs; tab++) {
@@ -87,7 +102,8 @@ function readBank(reader, version) {
       const quantity = reader.int();
       reader.byte(); // Placeholder
       const locked = reader.byte();
-      const id = localId(reader.string());
+      const id = readItemId();
+      if (unverified && (quantity < 0 || locked > 1)) throw unsupportedSaveVersion();
       if (locked) keep.add(id);
       if (quantity > 0) stock[id] = (stock[id] ?? 0) + quantity;
     }
@@ -100,7 +116,7 @@ function readBank(reader, version) {
     if (version >= BANK_TAB_ICON_VERSION && reader.byte()) reader.string();
   }
   const locked = reader.count();
-  for (let i = 0; i < locked; i++) keep.add(localId(reader.string()));
+  for (let i = 0; i < locked; i++) keep.add(readItemId());
   return { stock, keep: [...keep] };
 }
 
@@ -565,6 +581,9 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
   const bankComponents = componentsFor('Bank');
   const bank = bankComponents?.get('Inventory');
   if (!bank) throw new Error('存档里找不到仓库');
+  let inventory;
+  try { inventory = readBank(bank, version); }
+  catch (error) { throw header.unverified ? unsupportedSaveVersion() : error; }
   for (const skill of new Set([...Object.keys(skills), ...shopSkills])) {
     const components = componentsFor(skill);
     const xp = components?.get('Experience');
@@ -659,7 +678,7 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
     }
   }
   return {
-    ...header, levels, skillXp, equipped, skillToolbelt, cookingCharges, ...readBank(bank, version), ...readShopPurchases(shopReader),
+    ...header, levels, skillXp, equipped, skillToolbelt, cookingCharges, ...inventory, ...readShopPurchases(shopReader),
     dungeonCompletions, slayerCompletions, slayerTasks, astrologyNodes, fishingPriorities, recipeStatistics, unlockedPets, ranks, combat,
     questProgress, bonfire,
     xpSkillState,

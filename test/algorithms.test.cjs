@@ -187,6 +187,23 @@ test('instant item upgrades consume each ingredient and do not spend production 
   assert.equal(result.net, 60);
 });
 
+test('mastery-gated shop ingredients save recipe time and still consume their purchase materials', () => {
+  const bread = { ...recipe, id: 'Crafting:bread', costs: [['ore', 1]], rewards: [['bread', 1, 1]], seconds: 5 };
+  const sandwich = { ...recipe, costs: [['bread', 1]], rewards: [['bar', 1, 1]], seconds: 2 };
+  const purchase = { id: 'ShopPurchase:bread', kind: 'ShopPurchase', costs: bread.costs, currencyCosts: [], rewards: bread.rewards,
+    requirementGroups: [[{ type: 'MasteryGuildRank', skill: 'Cooking', rank: 'SkilledChef' }]] };
+  const data = { ...catalog([bread, sandwich]), items: { ...items, bread: { price: 1 } }, productionPurchases: [purchase] };
+  const index = indexProduction(data);
+  const plan = ranks => planProduction(data, { ...profile, ranks, stock: { ore: 2 } }, index,
+    'bar', 0, true, productionCycle, { targetQuantity: 2 })[0];
+  assert.equal(plan({}).seconds, 14);
+  const unlocked = plan({ Cooking: ['SkilledChef'] });
+  assert.equal(unlocked.seconds, 4);
+  assert.equal(unlocked.steps[0].action.id, purchase.id);
+  assert.equal(unlocked.steps[0].used[0].quantity, 2);
+  assert.equal(unlocked.net, plan({}).net);
+});
+
 test('a nested recipe cannot spend an ingredient reserved for its parent', () => {
   const fast = { ...recipe, id: 'Crafting:fast', costs: [['ore', 1]], rewards: [['part', 1, 1]], seconds: 1 };
   const safe = { ...fast, id: 'Crafting:safe', costs: [['gem', 1]], seconds: 2 };

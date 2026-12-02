@@ -1,7 +1,18 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { translateLocale, translateBasePackage } = require('../game-localization.cjs');
+const { translateLocale, officialLocaleEntries, translateBasePackage } = require('../game-localization.cjs');
 const dictionary = require('../vendor/own-game-zh.json');
+
+test('official translations take priority in their original context, with safe supplemental fallbacks', () => {
+  const source = 'msgctxt "attack"\nmsgid "Guard"\nmsgstr "Guard"\n\n' +
+    'msgid "Guard"\nmsgstr "Guard"\n\nmsgid "XP {0}"\nmsgstr "XP {0}"';
+  const official = officialLocaleEntries('msgctxt "attack"\nmsgid "Guard"\nmsgstr "格挡"\n\n' +
+    '#, fuzzy\nmsgid "Guard"\nmsgstr "旧译文"\n\nmsgid "XP {0}"\nmsgstr "缺失参数"');
+  const { bytes } = translateLocale(source, { Guard: '守卫', 'XP {0}': '经验 {0}' }, '0'.repeat(32), [], official);
+  assert.match(bytes.toString(), /msgctxt "attack"\nmsgid "Guard"\nmsgstr "格挡"/);
+  assert.match(bytes.toString(), /msgid "Guard"\nmsgstr "守卫"/);
+  assert.match(bytes.toString(), /msgstr "经验 \{0\}"/);
+});
 
 test('the game locale includes settings labels omitted from the original translation file', () => {
   const locale = translateLocale('', dictionary, 'a'.repeat(32)).bytes.toString('utf8');

@@ -5,6 +5,7 @@ const { createHash, randomBytes } = require('node:crypto');
 const { execFile, spawn } = require('node:child_process');
 const { Script } = require('node:vm');
 const { promisify } = require('node:util');
+const { gzipSync, gunzipSync } = require('node:zlib');
 const { findSteamGame, getBuild, readPackage } = require('./game-data.cjs');
 const { createGameLocalization } = require('./game-localization.cjs');
 const { makeCatalog } = require('./catalog.cjs');
@@ -110,8 +111,12 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   let checksumMismatch = false;
   let catalog;
   let shop;
+  const executable = standalone ? source : path.join(game, 'Melvor2.exe');
+  const installedBuild = standalone ? '未知' : getBuild(game);
+  const snapshotFile = path.join(root, 'calculator-game-data.json.gz');
+  let dataSource = standalone ? 'selected-file' : 'installed';
   try {
-    const data = readPackage(standalone ? source : path.join(game, 'Melvor2.exe'), {
+    const data = readPackage(executable, {
       onChecksumMismatch() {
         checksumMismatch = true;
         log.record('game_data_checksum_mismatch');
@@ -119,19 +124,40 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     });
     catalog = makeCatalog(data);
     shop = makeShopCatalog(data);
-    if (checksumMismatch && (!Object.keys(catalog.items).length || !catalog.xpActions.length || !shop.groups.length)) {
+    if (!Object.keys(catalog.items).length || !catalog.xpActions.length || !shop.groups.length) {
       throw new Error('游戏数据缺少必需内容 / Required game data is missing');
+    }
+    catalog.build = installedBuild;
+    addGameLabels(game, installedBuild, catalog, shop, !standalone, executable);
+    if (!standalone && !checksumMismatch) {
+      const temporary = snapshotFile + '.' + randomBytes(8).toString('hex') + '.tmp';
+      try {
+        const cache = fs.statSync(snapshotFile, { throwIfNoEntry: false });
+        const programTime = fs.statSync(__filename).mtimeMs;
+        const gameTime = fs.statSync(executable).mtimeMs;
+        if (!cache || cache.mtimeMs < Math.max(programTime, gameTime)) {
+          fs.writeFileSync(temporary, gzipSync(JSON.stringify({ catalog, shop })), { flag: 'wx' });
+          fs.renameSync(temporary, snapshotFile);
+        }
+      } catch (error) { log.record('game_data_snapshot_unavailable', { code: error.code ?? 'write-failed' }); }
+      finally { try { fs.unlinkSync(temporary); } catch { /* No snapshot was staged. */ } }
     }
   } catch (error) {
     log.record('game_data_load_failed', { phase: catalog ? 'shop' : 'package_or_catalog' });
-    console.error('无法读取游戏数据。可将原版 Melvor2.exe 的备份拖到启动器上重试。');
-    console.error('Could not load game data. Drag a backup of the original Melvor2.exe onto the launcher to try again.');
-    throw error;
+    try {
+      if (standalone || fs.statSync(snapshotFile).size > 12 * 1024 * 1024) throw error;
+      const snapshot = JSON.parse(gunzipSync(fs.readFileSync(snapshotFile), { maxOutputLength: 48 * 1024 * 1024 }));
+      if (!snapshot.catalog?.xpActions?.length || !snapshot.shop?.groups?.length) throw error;
+      ({ catalog, shop } = snapshot);
+      dataSource = 'last-readable-build';
+    } catch {
+      console.error('无法读取游戏数据。可将原版 Melvor2.exe 的备份拖到启动器上重试。');
+      console.error('Could not load game data. Drag a backup of the original Melvor2.exe onto the launcher to try again.');
+      throw error;
+    }
   }
-  catalog.build = standalone ? '未知' : getBuild(game);
-  catalog.dataSource = standalone ? 'selected-file' : 'installed';
+  catalog.dataSource = dataSource;
   catalog.checksumMismatch = checksumMismatch;
-  addGameLabels(game, catalog.build, catalog, shop, !standalone, standalone ? source : path.join(game, 'Melvor2.exe'));
   const constellations = catalog.xpActions.filter(action => action.kind === 'Astrology');
   const saveOptions = [catalog.xpSkills, shop.levelSkills, catalog.mastery, constellations,
     (component, skill) => log.record('save_component_unreadable', { component, skill }), catalog.items];
@@ -179,7 +205,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     (!standalone || path.basename(source).toLowerCase() === 'melvor2.exe') &&
     hasBridgeAssembly()
     ? createGameBridge(game) : undefined;
-  const actionRunner = gameBridge && createActionRunner(gameBridge, directTargets);
+  const actionRunner = gameBridge && dataSource !== 'last-readable-build' ? createActionRunner(gameBridge, directTargets) : undefined;
   const desktopAccount = createDesktopAccount(globalThis.fetch, () => {
     remoteQueue.disable();
     characterSync.disable();
@@ -279,7 +305,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       try {
         const bytes = fs.readFileSync(file);
         const header = readHeader(bytes);
-        if (header.characterId === characterId) return {
+        if (!header.unverified && header.characterId === characterId) return {
           name: header.name, saveHash: manual ? createHash('sha256').update(bytes).digest('hex') : undefined
         };
       } catch { /* The selected save may have moved. */ }
@@ -451,6 +477,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       return (async () => {
         try {
           if (route === 'action-runner/cancel') actionRunner.cancel();
+          else if (route === 'action-runner/resume') actionRunner.resume((await readAccountJson(request))?.resumeId);
           else if (route === 'action-runner/start') {
             const chunks = [];
             let length = 0;
@@ -470,7 +497,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
           } else return json(response, { state: 'failed' }, 404);
           return json(response, actionRunner.status());
         } catch (error) {
-          const state = ['busy', 'invalid-queue'].includes(error.message) ? error.message :
+          const state = ['busy', 'invalid-queue', 'queue-changed'].includes(error.message) ? error.message :
             error.name === 'AbortError' ? 'cancelled' : 'failed';
           return json(response, { state }, 409);
         }

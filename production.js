@@ -1,10 +1,10 @@
-const productionKinds = new Set(['Mining', 'Woodcutting', 'Fishing', 'Artisan', 'Cooking', 'Firemaking', 'Herblore', 'Hunting', 'ItemUpgrade']);
+const productionKinds = new Set(['Mining', 'Woodcutting', 'Fishing', 'Artisan', 'Cooking', 'Firemaking', 'Herblore', 'Hunting', 'ItemUpgrade', 'ShopPurchase']);
 
 function indexProduction(catalog) {
   const producers = new Map();
   const products = new Map();
   const externalSources = new Map();
-  const actions = new Map([...catalog.actions, ...(catalog.xpActions ?? []), ...(catalog.itemUpgrades ?? [])]
+  const actions = new Map([...catalog.actions, ...(catalog.xpActions ?? []), ...(catalog.itemUpgrades ?? []), ...(catalog.productionPurchases ?? [])]
     .map(action => [action.id, action]));
   for (const action of actions.values()) {
     const outputs = new Set([
@@ -90,7 +90,7 @@ function independentProductionBatches(sources, missing, costOf) {
 
 function planProduction(catalog, profile, index, target, hours, useStock, evaluateCycle,
   { preview = false, items, sellByproducts = false, keptItems = new Set(), sellFishingSpecial = true,
-    targetQuantity, reservePercent = 0, shopping } = {}) {
+    targetQuantity, reservePercent = 0, shopping, allowPurchases = true } = {}) {
   const byQuantity = targetQuantity != null || Boolean(shopping);
   if (target && !index.producers.has(target)) return [];
   if (!shopping && (byQuantity ? !Number.isSafeInteger(targetQuantity) || targetQuantity < 1 || (!target && !items) :
@@ -98,9 +98,10 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
   const budget = byQuantity ? Infinity : hours * 3600;
   const models = new Map();
   const modelFor = action => {
+    if (!allowPurchases && action.kind === 'ShopPurchase') return null;
     if (!models.has(action.id)) {
       const row = evaluateCycle(action, profile, catalog, { preview });
-      if (!row || (!(row.activeHours > 0) && action.kind !== 'ItemUpgrade')) models.set(action.id, null);
+      if (!row || (!(row.activeHours > 0) && !['ItemUpgrade', 'ShopPurchase'].includes(action.kind))) models.set(action.id, null);
       else {
         const output = new Map();
         const randomItems = new Set();
@@ -109,7 +110,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
           if (drop.random ?? !Number.isInteger(drop.quantity)) randomItems.add(drop.id);
         }
         models.set(action.id, { action, output, randomItems, seconds: row.seconds, duration: row.durationForCycles, direct: row.direct,
-          inputs: row.inputs, restrictions: row.restrictions ?? [], sacrifice: row.sacrifice, xpForCycles: row.xpForCycles });
+          inputs: row.inputs, inputRequired: row.inputRequired, restrictions: row.restrictions ?? [], sacrifice: row.sacrifice, xpForCycles: row.xpForCycles });
       }
     }
     return models.get(action.id);
@@ -262,15 +263,17 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     const held = [];
     const restrictions = [...model.restrictions];
     // Reserve ingredients already on hand before a nested recipe can spend them.
+    const requiredFor = input => Math.max(input.quantity * cycles,
+      model.inputRequired?.(input.qty, cycles) ?? input.qty + input.quantity * (cycles - 1));
     const inputs = model.inputs.map(input => ({
       input, ready: enough(input.currency ? state.wallet.get(input.id) ?? 0 : inventory(state, input.id),
-        input.qty + input.quantity * (cycles - 1))
+        requiredFor(input))
     })).sort((a, b) => Number(b.ready) - Number(a.ready));
     for (const { input } of inputs) {
-      const { id, qty, currency } = input;
+      const { id, currency } = input;
       const consumed = input.quantity * cycles;
       // A full ingredient batch must be available for the final start, even with preservation.
-      const required = qty + input.quantity * (cycles - 1);
+      const required = requiredFor(input);
       if (currency) {
         let available = state.wallet.get(id) ?? 0;
         if (!enough(available, required)) {
@@ -440,7 +443,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     const missing = [];
     const demand = new Map();
     for (const [id, quantity] of shopping) {
-      const reserved = Math.min(quantity, profile.stock?.[id] ?? 0);
+      const reserved = Math.min(quantity, state.bank.get(id) ?? 0);
       state.bank.set(id, Math.max(0, (state.bank.get(id) ?? 0) - reserved));
       if (quantity > reserved) demand.set(id, quantity - reserved);
     }
@@ -453,7 +456,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       state.made.set(id, (state.made.get(id) ?? 0) - made);
       state.bank.set(id, Math.max(0, (state.bank.get(id) ?? 0) - (quantity - made)));
     }
-    return { steps: state.steps, missing, shoppingTargets: [...demand.keys()], targetQuantity: 0 };
+    return { steps: state.steps, missing, shoppingTargets: [...demand.keys()], shoppingDemand: demand, targetQuantity: 0 };
   }
   const targets = items ?? (target ? (preview || byQuantity ? [target] : productionFamily(index, target)) : [...index.producers]
     .filter(([, actions]) => actions.some(action => action.costs.length)).map(([id]) => id));
@@ -461,6 +464,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
   for (const item of targets) {
     let best = byQuantity ? solve(item) : null;
     for (const action of byQuantity ? [] : index.producers.get(item) ?? []) {
+      if (action.kind === 'ShopPurchase') continue;
       const plan = solve(item, action);
       if (plan && (!best || plan.net > best.net || (plan.net === best.net && plan.seconds < best.seconds))) best = plan;
     }
@@ -710,6 +714,7 @@ function productionRestrictionText(restriction, catalog) {
 
 function productionStepName({ action, item }) {
   if (!action) return t('准备 {item}', { item: questItem(item) });
+  if (action.kind === 'ShopPurchase') return t('商店购买 {item}', { item: questItem(action.item) });
   if (action.kind === 'ItemUpgrade') return t('升级 {item}', { item: questItem(action.item) });
   return skillName(action.skill, productionView.catalog.xpSkills) + ' · ' + gameName(action);
 }
@@ -790,6 +795,11 @@ function productionQueueSteps(plan) {
         value = Math.min(remaining, value);
         remaining -= value;
         if (!value) return [];
+      }
+      if (plan.shoppingDemand?.has(id)) {
+        const laterUse = plan.steps.slice(index + 1).reduce((total, next) => total +
+          next.used.filter(row => !row.currency && row.id === id).reduce((sum, row) => sum + row.quantity, 0), 0);
+        value = Math.min(value, Math.ceil(plan.shoppingDemand.get(id) + laterUse));
       }
       return [{ key, minutes: 0, goal: { type: 'item', item: id, value } }];
     }

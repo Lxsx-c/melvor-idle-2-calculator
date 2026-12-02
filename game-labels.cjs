@@ -91,9 +91,9 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
   }
   function chineseLabel(original, alternateName) {
     const ownName = name => Object.hasOwn(ownChineseNames, name) ? ownChineseNames[name] : undefined;
-    const translatedName = name => ownName(name) ?? chineseNames?.get(name)?.name ??
+    const translatedName = name => chineseNames?.get(name)?.name ?? ownName(name) ??
       (Object.hasOwn(bundledChineseNames, name) ? bundledChineseNames[name] : undefined);
-    const preferred = ownName(original);
+    const preferred = chineseNames?.get(original)?.name ?? ownName(original);
     if (preferred) return preferred;
     if (!original?.includes(' · ')) return hasChinese(alternateName) ? alternateName : translatedName(original);
     const parts = original.split(' · ');
@@ -209,4 +209,4 @@ function humanize(id) {
   return id?.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
 }
 
-module.exports = { addGameLabels };
+module.exports = { addGameLabels, readChineseNames };

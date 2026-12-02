@@ -59,6 +59,11 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
       runner.cancel();
       return 'accepted';
     }
+    if (command.kind === 'resume') {
+      if (!runner.resume) return 'failed';
+      try { runner.resume(command.queue); return 'accepted'; }
+      catch (error) { return ['busy', 'queue-changed'].includes(error.message) ? error.message : 'failed'; }
+    }
     if (command.kind !== 'start') return 'failed';
     const { characterId, queues } = localQueues();
     const queue = queues.find(item => item.id === command.queue && item.revision === command.revision);
@@ -82,13 +87,13 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
   async function poll(connection) {
     try {
       const { characterId, queues } = localQueues();
-      const { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining } = runner.status();
+      const { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId } = runner.status();
       const result = await api('poll', {
         queues: queues.map(({ id, name, revision }) => ({ id, name, revision })),
         ready: /^[a-f0-9]{32}$/.test(characterId ?? ''),
         busy: runner.active(), reliableDelivery: true,
         ...(runner.restart && { restart: true }),
-        run: { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining }, ack: connection.ack
+        run: { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId }, ack: connection.ack
       }, connection.headers, AbortSignal.any([connection.abort.signal, AbortSignal.timeout(10000)]));
       if (device !== connection) return;
       if (result.status === 401) {

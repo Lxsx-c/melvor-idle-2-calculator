@@ -282,7 +282,7 @@ function addShoppingQueue() {
   const costs = selectedShoppingCosts();
   const missingCurrencies = costs.filter(cost => cost.type === 'currency' && cost.total > (actor.currencies?.[cost.id] ?? 0));
   const shopping = new Map(costs.filter(cost => cost.type === 'item').map(cost => [cost.id, cost.total]));
-  const result = planProduction(catalog, actor, productionView.index, null, 0, true, productionCycle, { shopping });
+  const result = planProduction(catalog, actor, productionView.index, null, 0, true, productionCycle, { shopping, allowPurchases: false });
   if (result.missing.length) {
     notice.textContent = t('以下材料暂无可执行的产线：{items}', { items: result.missing.map(questItem).join(' · ') });
     return;
@@ -295,6 +295,26 @@ function addShoppingQueue() {
   if (!steps.length) {
     notice.textContent = t(missingCurrencies.length ? '所选项目的货币仍有缺口，需另行准备。' : '所选项目的材料已齐备。');
     return;
+  }
+  const start = actionQueue.steps.length;
+  if (start + steps.length > maxQueueSteps) {
+    notice.textContent = t('队列最多可添加 200 步。');
+    return;
+  }
+  for (let pass = 0; pass <= steps.length; pass++) {
+    const forecast = queueForecast([...actionQueue.steps, ...steps], actor, catalog, actionQueue.targets);
+    const index = forecast.findIndex(row => row.blocked);
+    if (index < 0) break;
+    const fixes = (forecast[index].missing ?? []).map(({ id, currency, missing }) => {
+      const earlier = !currency && steps.slice(0, Math.max(0, index - start)).findLast(step => step.goal?.type === 'item' && step.goal.item === id);
+      return { earlier, missing };
+    });
+    if (index < start || pass === steps.length || !fixes.length || fixes.some(({ earlier, missing }) =>
+      !earlier || !missing || !validQueueStep({ ...earlier, goal: { ...earlier.goal, value: earlier.goal.value + missing } }))) {
+      notice.textContent = t('计划预计在第 {step} 步中断，请先检查缺料或解锁条件。', { step: index + 1 });
+      return;
+    }
+    for (const { earlier, missing } of fixes) earlier.goal.value += missing;
   }
   if (missingCurrencies.length) {
     const names = missingCurrencies.map(cost => shopCurrencyName(cost.id)).join(' · ');

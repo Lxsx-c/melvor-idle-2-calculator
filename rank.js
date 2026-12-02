@@ -1090,14 +1090,17 @@ function evaluateAction(action, profile, catalog, settings) {
   let stockCycles = Infinity;
   let stockLimit = '';
   const inputStockCycles = settings.production ? new Map() : null;
+  const inputRequired = (quantity, attempts) => attempts > 0 ? quantity / entryFactor + quantity *
+    (cooking ? cooking.total(attempts - 1, 'consumes') : consumption * (attempts - 1)) : 0;
   const possibleCycles = (available, quantity) => {
     const firstBatch = quantity / entryFactor;
-    if (available < firstBatch) return 0;
-    const budget = (available - firstBatch) / quantity;
+    const tolerance = Math.max(available, firstBatch) * Number.EPSILON * 4;
+    if (available + tolerance < firstBatch) return 0;
+    const budget = Math.max(0, available - firstBatch) / quantity;
     if (cooking) return 1 + cooking.attemptsFor(budget, 'consumes', true);
     if (!consumption) return Infinity;
     const prior = budget / consumption;
-    return 1 + Math.floor(prior + Math.abs(prior) * Number.EPSILON * 4);
+    return 1 + Math.floor(prior + tolerance / (quantity * consumption));
   };
   for (const [id, qty] of ingredients) {
     const available = profile.keep?.includes(id) ? 0 : stock[id] ?? 0;
@@ -1177,7 +1180,7 @@ function evaluateAction(action, profile, catalog, settings) {
     if (!Number.isFinite(available)) return null;
     const hours = durationForCycles(available) / 3600;
     const xp = xpForCycles(available);
-    return { hours, totalHours: Number.isFinite(attempts) ? durationForCycles(attempts) / 3600 : null,
+    return { hours, attempts, totalHours: Number.isFinite(attempts) ? durationForCycles(attempts) / 3600 : null,
       xp, rate: hours > 0 ? xp / hours : 0, reaches: attempts <= stockCycles };
   };
   const knowledge = action.knowledge == null ? null : Math.max(0,
@@ -1194,7 +1197,7 @@ function evaluateAction(action, profile, catalog, settings) {
   });
   return {
     action, cycles, net, payout, limit, activeHours, timeForItems, durationForCycles,
-    stockCycles, inputStockCycles, successfulCycles: count => cooking ? cooking.total(count, 'success') : count,
+    stockCycles, inputStockCycles, inputRequired, successfulCycles: count => cooking ? cooking.total(count, 'success') : count,
     direct, directSources: directSources?.map(row => ({ ...row, value: row.value * cycles })),
     sales, materialCost, goldCost, drops, inputs, seconds, knowledge, percentInterval, flatInterval,
     netPerHour: net / settings.hours, payoutPerHour: payout / settings.hours,
@@ -1213,7 +1216,7 @@ function projectHourlyProduction(action, profile, catalog) {
 }
 
 function productionCycle(action, profile, catalog, { preview = false, requirementsOnly = false } = {}) {
-  if (action.kind === 'ItemUpgrade') {
+  if (action.kind === 'ItemUpgrade' || action.kind === 'ShopPurchase') {
     const restrictions = productionRestrictions(action, profile);
     if (requirementsOnly) return { restrictions };
     if (!preview && restrictions.length) return;

@@ -88,7 +88,7 @@
       <label class="check" id="astralOfferingsSettings" hidden><input id="astralOfferings" type="checkbox">按星界献祭计算</label>
     </div>
     <div id="desktopAccountControls">
-      <button id="desktopAccount" type="button" hidden>账号</button>
+      <button id="desktopAccount" type="button" hidden>账号 · 未登录</button>
       <dialog class="supply-picker desktop-account-dialog" id="desktopAccountDialog" aria-labelledby="desktopAccountTitle">
         <div class="theme-heading">
           <h2 id="desktopAccountTitle">账号</h2>
@@ -99,8 +99,8 @@
           <label>用户名<input name="username" maxlength="254" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
           <label>密码<input name="password" type="password" maxlength="128" autocomplete="current-password" required></label>
           <p class="muted">注册时密码至少 8 个字符。</p>
+          <label class="inline-check"><input type="checkbox" name="remember"><span>在此电脑记住账号并自动登录</span></label>
           <div class="inputs"><button type="submit" value="login">登录</button><button type="submit" value="register">注册</button></div>
-          <p class="muted">旧账号可先用原邮箱登录，再设置用户名。</p>
         </form>
         <div id="desktopSignedIn" class="theme-heading" hidden>
           <span id="desktopAccountName"></span><button id="desktopSignOut" type="button">退出登录</button>
@@ -110,14 +110,14 @@
           <button type="submit">设置用户名</button>
         </form>
         <section id="desktopCharacterSync" class="remote-queue-controls" hidden>
-          <h3>角色数据同步</h3>
+          <h3>同步存档</h3>
           <p class="muted">开启后，当前角色的等级、装备、库存和统计等数据会同步到账号。原始存档保留在本机。</p>
-          <button id="desktopSyncToggle" type="button">开启角色同步</button>
+          <button id="desktopSyncToggle" type="button">开启自动同步存档</button>
           <p id="desktopSyncState" class="muted" role="status"></p>
         </section>
         <section id="desktopRemoteQueue" class="remote-queue-controls" hidden>
           <h3>远程挂机</h3>
-          <p class="muted">开启后，同一账号可在网页控制本机的挂机队列。请先在本机选择角色并保存队列。</p>
+          <p class="muted">绑定后，同一账号可从网页手动刷新本机所选存档。要远程挂机，请先在本机保存可执行的队列。</p>
           <label>电脑名称<input id="desktopRemoteName" maxlength="40" placeholder="例如：家里的电脑"></label>
           <button id="desktopRemoteToggle" type="button">开启远程控制</button>
           <p id="desktopRemoteState" class="muted" role="status"></p>
@@ -563,21 +563,25 @@
       <p id="queueEmpty" class="muted">按执行顺序添加挂机行动。</p>
       <div id="queueStepsWrap" class="table-wrap" hidden>
         <table class="production-table">
-          <thead><tr><th>行动</th><th>结束条件</th><th>挂机时长（分钟）</th><th>预计耗时</th><th>调整顺序</th></tr></thead>
+          <thead><tr><th>行动</th><th>结束条件</th><th>挂机时长（分钟）</th><th>预计耗时</th><th>步骤调整</th></tr></thead>
           <tbody id="queueSteps"></tbody>
         </table>
       </div>
       <dialog id="queueEditDialog" class="supply-picker queue-edit-dialog" aria-labelledby="queueEditHeading">
         <form id="queueEditForm">
-          <h2 id="queueEditHeading">修改结束条件</h2>
+          <h2 id="queueEditHeading">修改步骤</h2>
           <p id="queueEditAction" class="muted"></p>
-          <div class="inputs">
+          <div class="inputs" id="queueEditGoalFields">
             <label>结束条件<select id="queueEditGoal"></select></label>
             <label id="queueEditGoalItemField" hidden><span id="queueEditGoalItemLabel">目标物品</span><select id="queueEditGoalItem" disabled></select></label>
             <label id="queueEditGoalValueField" hidden><span id="queueEditGoalValueLabel">目标数量</span>
               <input id="queueEditGoalValue" type="number" min="1" max="1000000000" step="1" required disabled></label>
             <label id="queueEditMinutesField"><span id="queueEditMinutesLabel">挂机时长（分钟）</span>
               <input id="queueEditMinutes" type="number" min="1" max="1440" step="1" required></label>
+          </div>
+          <div id="queueEditLoadout" hidden>
+            <p class="muted">每步开始时应用。未指定的栏位保持当前状态。</p>
+            <div id="queueEditToolSlots" class="inputs"></div>
           </div>
           <div class="inputs">
             <button type="submit" id="queueEditSave" class="primary">保存修改</button>
@@ -597,10 +601,9 @@
       <div id="queueNative" hidden>
         <div class="inputs">
           <button type="button" id="queueStart" disabled>开始挂机</button>
-          <button type="button" id="queueResume" hidden>从中断处继续</button>
+          <button type="button" id="queueResume" disabled>继续上一轮挂机</button>
           <button type="button" id="queueCancel" hidden>取消队列</button>
         </div>
-        <p class="muted">开始挂机后，工具会打开游戏并自动载入所选角色。如果游戏找不到该存档，请在游戏内载入。</p>
       </div>
       <p id="queueStatus" class="status muted" role="status" hidden></p>
       <progress id="queueProgress" max="1" hidden></progress>

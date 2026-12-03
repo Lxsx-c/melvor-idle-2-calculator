@@ -16,9 +16,12 @@ const trackingLocalizedRuntime = '1fa2c53e323961940003f5f51c34e115f09c40f5e975fb
 const build27079290Size = 11856272;
 const build27079290Runtime = '271ed922ff06cf5e73aa2f974ecf3672f1fabff145bea1d595e128d9dcefdde6';
 const build27079290Localized = '117449674266c77c96984b4c70e9f814bd95c8a834747cea679eb148441f2534';
+const build27079290Duration = '2cec56005e5fe63898d61fe01ab595cbfd0ce8730b75652c2213fcad44739bf3';
+const build27079290DurationSize = 11847168;
 const queueRuntimes = new Map([
   [build27079290Runtime, build27079290Size],
   [build27079290Localized, build27079290Size],
+  [build27079290Duration, build27079290DurationSize],
   ['0a5a9fff320aaaff781816dee0eee938d61d14982ba7f4523dd8ca31d95f27a9', 11732368],
   [currentRuntime, runtimeSize],
   [priorLocalizedRuntime, priorLocalizedSize],
@@ -30,6 +33,9 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const localizableRuntimes = new Map([[runtimeSize, currentRuntime], [priorLocalizedSize, priorLocalizedRuntime],
   [build27079290Size, build27079290Runtime]]);
 function needsRuntimeLocalization(original) {
+  if (original.length === build27079290Size) {
+    return [build27079290Runtime, build27079290Localized].includes(digest(original));
+  }
   const hash = localizableRuntimes.get(original.length);
   return hash ? digest(original) === hash :
     original.length === localizedSize && [localizedRuntime, agilityLocalizedRuntime].includes(digest(original));
@@ -39,9 +45,12 @@ function localizeRuntime(original) {
   if (!needsRuntimeLocalization(original)) return undefined;
   if (original.length === build27079290Size) {
     const localized = Buffer.from(original);
-    replaceRuntimeText(localized, '{0:N0} Skill XP', '{0:N0}技能经验值');
+    if (digest(localized) === build27079290Runtime) {
+      replaceRuntimeText(localized, '{0:N0} Skill XP', '{0:N0}技能经验值');
+    }
     if (digest(localized) !== build27079290Localized) throw Error('runtime-patch-invalid');
-    return localized;
+    return applyRuntimeDelta(localized, require('./vendor/game-runtime-zh-duration-27079290.json').data,
+      build27079290Localized, build27079290Duration, build27079290DurationSize);
   }
   const previous = original.length === runtimeSize
     ? applyRuntimeDelta(original, require('./vendor/game-runtime-zh-26886380.json').data,

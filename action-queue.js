@@ -10,6 +10,7 @@ let queueStatusPending = false;
 let queueStatusStale = false;
 const validQueueMinutes = value => Number.isInteger(value) && value >= 0 && value <= maxQueueMinutes;
 const queueItemName = id => gameName(catalog.items[id]) ?? t('未知物品');
+const queueToolSlotName = id => gameName(catalog.combatSlots?.[id]) ?? t('工具栏位');
 const productGoal = type => type === 'item' || type === 'owned';
 const materialGoal = type => type === 'spent' || type === 'remaining';
 const recipeGoalAvailable = target => ['Artisan', 'Cooking', 'Firemaking'].includes(target?.action.kind);
@@ -284,7 +285,7 @@ function queuePlanControl(steps, label = '加入行动列队') {
   return controls;
 }
 
-const queueBusy = () => ['connecting', 'switching', 'running', 'paused', 'cancelling', 'restarting',
+const queueBusy = () => ['connecting', 'switching', 'running', 'paused', 'reconnecting', 'cancelling', 'restarting',
   'character-required', 'character-loading', 'character-mismatch', 'busy'].includes(actionQueue.status.state);
 function queueCanRun(step) {
   const target = actionQueue.targets.get(step.key);
@@ -415,9 +416,12 @@ function queueStepFromForm(key = selectedQueueTarget(), prefix = 'queue') {
   return step;
 }
 
-function queueRunMessage({ state, step, remaining, current, target, goalType, estimatedRemaining }) {
+function queueRunMessage({ state, step, remaining, current, target, goalType, estimatedRemaining, code, retries }) {
   const messages = {
     connecting: '正在启动并连接游戏。',
+    reconnecting: '第 {step} 步暂未收到游戏回应，正在重连。',
+    'resume-available': '上一轮挂机停在第 {step} 步。',
+    'game-closed': '游戏已关闭，队列停在第 {step} 步。',
     switching: '正在启动第 {step} 步。',
     running: step ? '第 {step} 步进行中。' : '正在挂机。',
     paused: '游戏已暂停，队列正在等待继续。',
@@ -440,6 +444,10 @@ function queueRunMessage({ state, step, remaining, current, target, goalType, es
     'direct-link-failed': '无法链接已安装的游戏。请检查游戏目录权限；跨盘符号链接可能需要 Windows 开发人员模式。',
     'action-changed': '游戏中的第 {step} 步已停止或被切换。',
     'game-error': '游戏未能执行第 {step} 步。',
+    'loadout-unavailable': '第 {step} 步无法读取游戏工具栏。',
+    'loadout-locked': '第 {step} 步的工具栏位或装备尚未解锁，或装备与栏位不匹配。',
+    'loadout-missing': '第 {step} 步缺少指定装备或药水，请检查仓库。',
+    'loadout-failed': '第 {step} 步换装未完成，请检查工具栏和仓库空位。',
     locked: '游戏判定第 {step} 步尚未解锁。',
     materials: '第 {step} 步缺少开工材料，补齐后可继续。',
     'hunting-trap': '第 {step} 步无法开始狩猎。请在游戏中检查陷阱设置和库存。',
@@ -456,6 +464,7 @@ function queueRunMessage({ state, step, remaining, current, target, goalType, es
     'invalid-queue': '队列包含无法直接执行的步骤。'
   };
   const messagesShown = [messages[state] && t(messages[state], { step })];
+  if (state === 'reconnecting' && retries) messagesShown.push(t('已重试 {count} 次（{code}）', { count: retries, code }));
   const hasGoal = Boolean(goalType || target != null);
   if (['running', 'paused'].includes(state) && remaining != null) {
     if (remaining >= 0) messagesShown.push(t(hasGoal ? '最长等待还剩 {time}' : '剩余 {time}', {
@@ -477,8 +486,10 @@ function showQueueRun() {
   byId('queueCancel').hidden = !queueBusy();
   byId('queueCancel').disabled = queueCommandPending || ['cancelling', 'restarting'].includes(actionQueue.status.state);
   const status = actionQueue.status;
-  byId('queueResume').hidden = !status.resumeId || queueBusy();
-  byId('queueResume').disabled = queueStatusStale || queueCommandPending;
+  const wrongCharacter = status.resumeCharacterId && status.resumeCharacterId !== profile?.characterId;
+  byId('queueResume').disabled = !status.resumeId || Boolean(wrongCharacter) || queueBusy() || queueStatusStale || queueCommandPending;
+  byId('queueResume').title = t(wrongCharacter ? '请选择上一轮挂机使用的角色' :
+    status.resumeId ? '从上次中断的步骤继续' : '暂无可继续的挂机记录');
   const message = queueStatusStale ? t('暂时无法读取挂机状态，正在重试。') : queueRunMessage(status);
   const target = actionQueue.targets.get(status.stepKey);
   const step = !queueStatusStale && queueBusy() && status.step && status.totalSteps;
@@ -546,11 +557,28 @@ function refreshActionQueue() {
 
 let cancelQueueDrag;
 
-function openQueueStepEditor(step) {
+function queueToolSlots(target) {
+  return target && catalog.queueSkills?.includes(target.skill)
+    ? catalog.skillToolSlots?.[target.skill] ?? [] : [];
+}
+
+function openQueueStepEditor(step, editLoadout = false) {
   const target = actionQueue.targets.get(step.key);
   if (queueBusy() || !target) return;
   actionQueue.editing = step;
+  actionQueue.editLoadout = editLoadout;
+  byId('queueEditHeading').textContent = t(editLoadout ? '步骤装备与药水' : '修改结束条件');
   byId('queueEditAction').textContent = queueLabel(target);
+  const fields = byId('queueEditGoalFields');
+  fields.hidden = editLoadout;
+  byId('queueEditLoadout').hidden = !editLoadout;
+  if (editLoadout) {
+    for (const field of fields.querySelectorAll('input, select')) field.disabled = true;
+    renderQueueToolSlots(step, target);
+    byId('queueEditSave').disabled = false;
+    byId('queueEditDialog').showModal();
+    return;
+  }
   const select = byId('queueEditGoal');
   select.replaceChildren(...[...byId('queueGoal').options].map(option => new Option(option.text, option.value)));
   select.value = step.goal?.type ?? (step.minutes === 0 ? 'none' : 'time');
@@ -568,7 +596,29 @@ function openQueueStepEditor(step) {
   byId('queueEditDialog').showModal();
 }
 
+function renderQueueToolSlots(step, target) {
+  const slots = queueToolSlots(target);
+  const owned = new Set(Object.keys(profile?.stock ?? {}).filter(id => profile.stock[id] > 0));
+  for (const entry of profile?.skillToolbelt?.[target.skill] ?? []) owned.add(entry.id);
+  const selected = new Map(step.loadout?.map(entry => [entry.slot, entry.item]) ?? []);
+  byId('queueEditToolSlots').replaceChildren(...slots.map(slot => {
+    const selectedItem = selected.get(slot.id);
+    const ids = [...owned].filter(id => catalog.items[id]?.skillTool?.slotType === slot.type);
+    if (selectedItem && !ids.includes(selectedItem)) ids.push(selectedItem);
+    ids.sort((left, right) => queueItemName(left).localeCompare(queueItemName(right), uiLocale()));
+    const label = create('label', queueToolSlotName(slot.id));
+    const picker = create('select');
+    picker.dataset.toolSlot = slot.id;
+    picker.replaceChildren(new Option(t('保持当前'), ''), new Option(t('卸下'), '-'),
+      ...ids.map(id => new Option(queueItemName(id), id)));
+    picker.value = selected.has(slot.id) ? selectedItem ?? '-' : '';
+    label.append(picker);
+    return label;
+  }));
+}
+
 function syncQueueStepEditor() {
+  if (actionQueue.editLoadout) return;
   const key = actionQueue.editing?.key;
   syncQueueGoalFields('queueEdit', actionQueue.targets.get(key));
   byId('queueEditSave').disabled = queueBusy() || !validQueueStep(queueStepFromForm(key ?? '', 'queueEdit'));
@@ -679,6 +729,9 @@ function renderActionQueue() {
     const message = create('small', '', 'production-restriction queue-restriction');
     message.dataset.queueRestriction = '';
     target.append(message);
+    for (const { slot, item } of step.loadout ?? []) {
+      target.append(create('small', t('{slot} · {item}', { slot: queueToolSlotName(slot), item: item ? queueItemName(item) : t('卸下') }), 'queue-restriction muted'));
+    }
     const goalLabels = { level: '达到等级 {value}', item: '获得 {item} × {value}', owned: '拥有 {item} × {value}',
       spent: '花费 {item} × {value}', remaining: '{item} 剩余 {value} 或更少', recipes: '制作 {value} 次' };
     const goalLabel = step.goal ? t(goalLabels[step.goal.type] ?? '未知行动', {
@@ -705,6 +758,21 @@ function renderActionQueue() {
     if (step.minutes !== 0 || step.goal) time.append(duration);
     const estimate = create('small', '', 'queue-eta');
     const controls = create('td', undefined, 'queue-row-controls');
+    if (queueToolSlots(targets.get(step.key)).length) {
+      const gear = queueButton('步骤装备与药水', () => openQueueStepEditor(step, true));
+      gear.className = 'queue-loadout';
+      gear.title = t('步骤装备与药水');
+      gear.setAttribute('aria-label', gear.title);
+      gear.dataset.configured = String(Boolean(step.loadout?.length));
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('aria-hidden', 'true');
+      const shape = document.createElementNS(icon.namespaceURI, 'path');
+      shape.setAttribute('d', 'm8 4-5 3 2 5 3-1v9h8v-9l3 1 2-5-5-3c-1 3-7 3-8 0Z');
+      icon.append(shape);
+      gear.replaceChildren(icon);
+      controls.append(gear);
+    }
     const handle = create('button', '☰', 'queue-handle');
     handle.type = 'button';
     handle.title = t('拖动排序，也可使用上下方向键');
@@ -785,7 +853,9 @@ function initActionQueue(catalog) {
   actionQueue.targets = queueTargets(catalog);
   const readSteps = steps => Array.isArray(steps) ? steps.slice(0, maxQueueSteps).filter(step =>
     typeof step?.key === 'string' && (step.minutes === null || validQueueMinutes(step.minutes)))
-    .map(({ key, minutes, goal }) => ({ key, minutes, ...(goal && { goal }) })) : [];
+    .map(({ key, minutes, goal, loadout }) => ({ key, minutes, ...(goal && { goal }),
+      ...(Array.isArray(loadout) && { loadout: loadout.slice(0, 32).filter(row =>
+        typeof row?.slot === 'string' && (row.item === null || typeof row.item === 'string')) }) })) : [];
   let library;
   try {
     library = JSON.parse(byId('queueLibrary').value);
@@ -888,13 +958,23 @@ function initActionQueue(catalog) {
     event.preventDefault();
     const index = actionQueue.steps.indexOf(actionQueue.editing);
     if (queueBusy() || index < 0) return;
-    const step = queueStepFromForm(actionQueue.editing.key, 'queueEdit');
-    if (!validQueueStep(step)) return;
+    let step;
+    if (actionQueue.editLoadout) {
+      step = { ...actionQueue.editing };
+      const loadout = [...byId('queueEditToolSlots').querySelectorAll('select')].filter(select => select.value)
+        .map(select => ({ slot: select.dataset.toolSlot, item: select.value === '-' ? null : select.value }));
+      if (loadout.length) step.loadout = loadout;
+      else delete step.loadout;
+    } else {
+      step = queueStepFromForm(actionQueue.editing.key, 'queueEdit');
+      if (!validQueueStep(step)) return;
+      if (actionQueue.editing.loadout) step.loadout = actionQueue.editing.loadout;
+    }
     actionQueue.steps[index] = step;
     editor.close();
     saveActionQueue();
     renderActionQueue();
-    byId('queueSteps').rows[index]?.querySelector('.queue-goal-button')?.focus();
+    byId('queueSteps').rows[index]?.querySelector(actionQueue.editLoadout ? '.queue-loadout' : '.queue-goal-button')?.focus();
   });
   if (webMode) return;
   byId('queueStart').addEventListener('click', () => {
@@ -905,8 +985,8 @@ function initActionQueue(catalog) {
     if (queueBusy() && !queueCommandPending) void sendQueueCommand('cancel');
   });
   byId('queueResume').addEventListener('click', () => {
-    if (actionQueue.status.resumeId && !queueBusy() && !queueCommandPending) {
-      void sendQueueCommand('resume', { resumeId: actionQueue.status.resumeId });
+    if (!byId('queueResume').disabled && profile?.characterId) {
+      void sendQueueCommand('resume', { resumeId: actionQueue.status.resumeId, characterId: profile.characterId });
     }
   });
   if (!byId('queuePage').hidden) void pollQueueRun();
@@ -926,7 +1006,8 @@ async function sendQueueCommand(command, payload) {
   queueCommandPending = true;
   showQueueRun();
   try {
-    actionQueue.status = { ...actionQueue.status, ...await queueRequest(command, payload) };
+    const status = await queueRequest(command, payload);
+    actionQueue.status = Array.isArray(status.skills) ? status : { ...actionQueue.status, ...status };
     queueStatusStale = false;
   } catch {
     // The command may have reached the runner. Let its next status determine whether editing is safe.

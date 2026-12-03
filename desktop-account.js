@@ -25,6 +25,12 @@
   let computers = [];
   let syncState = { active: false, state: 'disabled' };
   let syncBusy = false;
+  const credentialMessages = {
+    'read-failed': '无法读取本机保存的账号，请手动登录。',
+    'save-failed': '已登录，但无法在本机保存账号。',
+    'clear-failed': '无法移除本机保存的账号。',
+    'sign-in-required': '保存的登录信息已失效，请重新登录。'
+  };
 
   const remoteActive = () => ['connecting', 'online', 'offline'].includes(remoteState);
 
@@ -80,21 +86,22 @@
   }
 
   function render() {
+    open.textContent = user ? t('账号 · {name}', { name: user.username || t('未设置用户名') }) : t('账号 · 未登录');
     form.hidden = !!user;
     signedIn.hidden = !user;
     nameLabel.textContent = user?.username ?? user?.name ?? '';
     claimForm.hidden = !user || !!user.username;
     remote.hidden = !user;
     syncSection.hidden = !user;
-    syncToggle.textContent = t(syncState.active ? '停止角色同步' : '开启角色同步');
+    syncToggle.textContent = t(syncState.active ? '停止自动同步存档' : '开启自动同步存档');
     syncToggle.disabled = pending || syncBusy;
     const syncMessages = {
-      syncing: '正在同步角色数据…', synced: '角色已同步，手机登录同一账号即可查看。',
+      syncing: '正在同步存档…', synced: '存档已同步，手机登录同一账号即可查看。',
       'newer-on-account': '账号已有更新的同角色存档。',
-      disabled: '同步已关闭。网页仍可查看上次同步的数据。',
+      disabled: '自动同步已关闭。可在网页手动刷新已绑定电脑的存档。',
       'no-character': '请先选择要同步的角色存档。',
       'sign-in': '请重新登录。', 'too-large': '角色数据过大，无法同步。',
-      failed: '暂时无法同步角色数据，将自动重试。'
+      failed: '暂时无法同步存档，将自动重试。'
     };
     syncNotice.textContent = t(syncMessages[syncState.state] ?? '账号服务暂不可用。');
     toggle.textContent = t(remoteActive() ? '关闭远程控制' : '开启远程控制');
@@ -136,9 +143,11 @@
   open.addEventListener('click', () => {
     dialog.showModal();
     void run(async () => {
-      user = (await request('session')).user;
+      const result = await request('session');
+      user = result.user;
       if (user && !accountPreferencesEnabled) resetAccountPreferences(true);
       if (user) await Promise.all([loadComputers(), syncRequest('status').then(value => { syncState = value; })]);
+      return credentialMessages[result.credentialWarning];
     });
   });
   syncToggle.addEventListener('click', async () => {
@@ -197,12 +206,13 @@
     void run(async () => {
       if (submit === 'register' && password.length < 8) throw new Error('注册时密码至少 8 个字符。');
       try {
-        user = (await request(submit, { username, password })).user;
+        const result = await request(submit, { username, password, remember: fields.has('remember') });
+        user = result.user;
         notifyFeedbackAccountChange();
         resetAccountPreferences(true);
         if (user) await loadComputers(true).catch(() => {});
         form.reset();
-        return submit === 'register' ? '注册成功，已登录。' : '已登录。';
+        return credentialMessages[result.credentialWarning] ?? (submit === 'register' ? '注册成功，已登录。' : '已登录。');
       } finally {
         form.elements.password.value = '';
       }
@@ -218,7 +228,7 @@
     });
   });
   signOut.addEventListener('click', () => void run(async () => {
-    await request('logout', {});
+    const result = await request('logout', {});
     notifyFeedbackAccountChange();
     resetAccountPreferences(false);
     user = null;
@@ -226,8 +236,18 @@
     computers = [];
     remoteName.value = '';
     syncState = { active: false, state: 'disabled' };
-    return '已退出登录。';
+    return credentialMessages[result.credentialWarning] ?? '已退出登录。';
   }));
-  window.addEventListener('calculator-language', () => { if (dialog.open) render(); });
+  window.addEventListener('calculator-language', render);
   open.hidden = false;
+  window.addEventListener('DOMContentLoaded', () => void run(async () => {
+    const result = await request('restore', {});
+    user = result.user;
+    if (user) {
+      notifyFeedbackAccountChange();
+      resetAccountPreferences(true);
+      await loadComputers(true).catch(() => {});
+    }
+    return credentialMessages[result.credentialWarning];
+  }), { once: true });
 })();

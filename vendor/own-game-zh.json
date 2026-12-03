@@ -1,4 +1,6 @@
 {
+  "Shop Category Order": "商店分类顺序",
+  "Order skill categories in the Shop by the default skill order, or alphabetically": "按默认技能顺序或按字母顺序排列商店中的技能分类。",
   "{Value:+0.##%;-#.##%} global action interval": "{Value:+0.##%;-#.##%} 全局行动间隔",
   "{Value:+0.##%;-#.##%} Global Skill Experience": "{Value:+0.##%;-#.##%} 全局技能经验值",
   "{Value:+0.##%;-#.##%} Global Auto Eat Threshold": "{Value:+0.##%;-#.##%} 全局自动进食阈值",

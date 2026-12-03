@@ -2,7 +2,7 @@
 
 [下载桌面版 / Download](https://github.com/m1NG-325/melvor-idle-2-calculator/releases/latest) · [网页版体验版 / Web Preview](https://melvor2calc.pages.dev/)
 
-[v1.0.2 更新日志 / Release notes](docs/releases/Release-v1.0.2.md) · [历版更新 / Release history](docs/releases/)
+[v1.0.3 更新日志 / Release notes](docs/releases/Release-v1.0.3.md) · [历版更新 / Release history](docs/releases/)
 
 ## 简体中文
 

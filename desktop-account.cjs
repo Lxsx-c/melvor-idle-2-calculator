@@ -3,6 +3,7 @@ const sessionCookie = '__Secure-melvor2calc.session_token';
 const bodyLimit = 8192;
 const actions = new Map([
   ['GET session', 'get-session'],
+  ['POST restore', 'get-session'],
   ['POST login', 'sign-in/username'],
   ['POST register', 'sign-up/username'],
   ['POST claim', 'claim-username'],
@@ -28,6 +29,11 @@ async function readAccountJson(request) {
 
 async function accountFields(request, route) {
   const fields = await readAccountJson(request);
+  const body = validatedFields(fields, route);
+  return body && { body, remember: fields.remember === true };
+}
+
+function validatedFields(fields, route) {
   const username = typeof fields?.username === 'string' ? fields.username.trim() : '';
   if (!username || username.length > 254) return;
   if (route === 'claim') return { username };
@@ -36,9 +42,10 @@ async function accountFields(request, route) {
   return route === 'login' && username.includes('@') ? { email: username, password } : { username, password };
 }
 
-function createDesktopAccount(fetchAccount = globalThis.fetch, onAccountChange = () => {}) {
+function createDesktopAccount(fetchAccount = globalThis.fetch, onAccountChange = () => {}, credentials) {
   let cookie;
   let pending = false;
+  let autoRestore = true;
   async function revokeSession(session, attempt = 0) {
     if (cookie === session) return;
     try {
@@ -65,9 +72,16 @@ function createDesktopAccount(fetchAccount = globalThis.fetch, onAccountChange =
       request.resume();
       const session = cookie;
       cookie = undefined;
+      autoRestore = false;
       onAccountChange();
       if (session) void revokeSession(session);
-      return json(response, { ok: true });
+      pending = true;
+      try {
+        await credentials?.clear();
+        return json(response, { ok: true });
+      } catch {
+        return json(response, { ok: true, credentialWarning: 'clear-failed' });
+      } finally { pending = false; }
     }
     if (route === 'preferences') {
       const session = cookie;
@@ -95,13 +109,25 @@ function createDesktopAccount(fetchAccount = globalThis.fetch, onAccountChange =
     pending = true;
     try {
       let body;
+      let remember = false;
+      let restoring = false;
       if (['login', 'register', 'claim'].includes(route)) {
-        body = await accountFields(request, route);
-        if (!body) return json(response, { error: 'invalid' }, 400);
+        const fields = await accountFields(request, route);
+        if (!fields) return json(response, { error: 'invalid' }, 400);
+        ({ body, remember } = fields);
         if (route === 'login' && body.email) remoteRoute = 'sign-in/email';
       }
+      if (route === 'restore') request.resume();
+      if (!cookie && route === 'restore') {
+        if (!autoRestore) return json(response, { user: null });
+        try { body = validatedFields(await credentials?.read(), 'login'); }
+        catch { return json(response, { user: null, credentialWarning: 'read-failed' }); }
+        if (!body) return json(response, { user: null });
+        restoring = true;
+        remoteRoute = body.email ? 'sign-in/email' : 'sign-in/username';
+      }
       const upstream = await fetchAccount(accountOrigin + '/api/auth/' + remoteRoute, {
-        method: request.method,
+        method: restoring ? 'POST' : route === 'restore' ? 'GET' : request.method,
         headers: {
           ...(cookie ? { Cookie: cookie } : {}),
           ...(body ? { Origin: accountOrigin, 'Content-Type': 'application/json' } : {})
@@ -112,6 +138,12 @@ function createDesktopAccount(fetchAccount = globalThis.fetch, onAccountChange =
       });
       const data = await upstream.json().catch(() => null);
       if (!upstream.ok) {
+        if (restoring && [400, 401].includes(upstream.status)) {
+          autoRestore = false;
+          try { await credentials.clear(); }
+          catch { return json(response, { user: null, credentialWarning: 'clear-failed' }); }
+          return json(response, { user: null, credentialWarning: 'sign-in-required' });
+        }
         if (upstream.status === 401 && route !== 'login' && route !== 'register') {
           onAccountChange();
           cookie = undefined;
@@ -128,11 +160,19 @@ function createDesktopAccount(fetchAccount = globalThis.fetch, onAccountChange =
         if (cookie) onAccountChange();
         cookie = undefined;
       }
-      if (route !== 'session' && (!cookie || !user)) {
+      if ((restoring || route !== 'session') && (!cookie || !user)) {
         return json(response, { error: 'unavailable' }, 503);
       }
-      if (route === 'login' || route === 'register') onAccountChange();
-      return json(response, { user: user ? { username: user.username ?? null, name: user.name } : null });
+      let credentialWarning;
+      if (route === 'login' || route === 'register') {
+        onAccountChange();
+        try {
+          if (remember && credentials) await credentials.save({ username: body.email ?? body.username, password: body.password });
+          else if (remember) credentialWarning = 'save-failed';
+          else await credentials?.clear();
+        } catch { credentialWarning = remember ? 'save-failed' : 'clear-failed'; }
+      }
+      return json(response, { user: user ? { username: user.username ?? null, name: user.name } : null, credentialWarning });
     } catch {
       return json(response, { error: 'unavailable' }, 503);
     } finally {

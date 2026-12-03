@@ -16,6 +16,8 @@ using GamesByMalcs.Melvor2.Components.ArtisanAction;
 using GamesByMalcs.Melvor2.Components.CraftingAction;
 using GamesByMalcs.Melvor2.Components.Experience;
 using GamesByMalcs.Melvor2.Components.Inventories;
+using GamesByMalcs.Melvor2.Components.Toolbelt;
+using GamesByMalcs.Melvor2.Components.ToolbeltEquipping;
 using GamesByMalcs.Melvor2.Conditions;
 using GamesByMalcs.Melvor2.Data.Items;
 using GamesByMalcs.Melvor2.Entities.Bank;
@@ -111,6 +113,7 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
         goalLevel > 0 && goalExperience?.Level >= goalLevel;
     private ExperienceComponent? goalExperience;
     private int goalLevel;
+    private string? trackerError;
     // GameDriver._PhysicsProcess ticks the game independently of its legacy ShouldTick property.
     private bool GamePaused => tree.Paused || driver is null || !driver.CanProcess() || !driver.IsPhysicsProcessing();
     private static Guid? CurrentCharacter => ActiveSaveId?.GetValue(null) as Guid?;
@@ -136,7 +139,7 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
                         outcome = active.TryStop(false) ? (goalMet || !HasGoal ? "completed" : "goal-timeout") : "game-error";
                 }
             }
-            catch (Exception) { outcome = "game-error"; }
+            catch (Exception error) { outcome = "game-error"; trackerError = error.GetType().Name; }
             if (outcome is not null) UntrackItem();
         }
         lastFrame = now;
@@ -144,6 +147,8 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
         nextPoll = now + 400;
         if (!File.Exists(requestFile)) return;
         string? id = null;
+        string? operation = null;
+        string? errorKind = null;
         string result;
         try
         {
@@ -151,18 +156,20 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
             File.Delete(requestFile);
             var root = request.RootElement;
             id = root.GetProperty("id").GetString();
-            var operation = root.GetProperty("operation").GetString();
+            operation = root.GetProperty("operation").GetString();
             result = operation == "hello" ? "connected" : Execute(operation, root);
+            if (operation == "inspect" && result == "game-error") errorKind = trackerError;
         }
-        catch (Exception)
+        catch (Exception error)
         {
             if (id is null) return;
             result = "game-error";
+            errorKind = error.GetType().Name;
         }
         string pending = responseFile + ".tmp";
         try
         {
-            File.WriteAllText(pending, JsonSerializer.Serialize(new { id, state = result }), new UTF8Encoding(false));
+            File.WriteAllText(pending, JsonSerializer.Serialize(new { id, state = result, errorKind }), new UTF8Encoding(false));
             File.Move(pending, responseFile, true);
         }
         catch (IOException) { }
@@ -198,6 +205,8 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
             return "stopped";
         }
         if (operation != "start") return "game-error";
+        if (requestedLease is not null && requestedLease == lease && ReferenceEquals(owner, game) &&
+            active is not null && CurrentCharacter == activeCharacter) return "started";
         if (root.TryGetProperty("characterId", out var id) && id.ValueKind == JsonValueKind.String)
         {
             if (CurrentCharacter is not Guid saveId ||
@@ -247,6 +256,42 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
             if (recipe is not null) goalCanProduce = () => CanProduce(producer, recipe, itemId!);
         }
         if (!goalCanProduce()) return "goal-product-unavailable";
+        if (root.TryGetProperty("loadout", out var loadout))
+        {
+            var equipping = entity.Components.Values.OfType<ToolbeltEquippingComponent>().FirstOrDefault();
+            if (equipping is null || inventory is null) return "loadout-unavailable";
+            var belt = equipping.Toolbelt;
+            var changes = new List<Func<bool>>();
+            foreach (var entry in loadout.EnumerateArray())
+            {
+                var slotId = "MelvorBase:" + entry.GetProperty("slot").GetString();
+                var slot = belt.Config.ToolbeltSlots.FirstOrDefault(candidate => candidate.Id == slotId);
+                if (slot is null || !belt.TryGetActiveSlot(slot, out var activeSlot) ||
+                    !slot.UnlockRequirements.AreMet) return "loadout-locked";
+                var requested = entry.GetProperty("item");
+                var worn = activeSlot.Equipped?.Item;
+                if (requested.ValueKind == JsonValueKind.Null)
+                {
+                    if (worn is not null) changes.Add(() => {
+                        equipping.UnequipSlot(slot);
+                        return activeSlot.Equipped is null;
+                    });
+                    continue;
+                }
+                if (!inventory.ItemRegistry.TryGetObjectById("MelvorBase:" + requested.GetString(), out var item) ||
+                    !item.Capabilities.TryGet<ToolbeltCapability>(out var capability) ||
+                    capability.FitsInSlot != slot.FitsType || !capability.Requirements.AreMet) return "loadout-locked";
+                if (worn == item && activeSlot.Quantity > 0) continue;
+                if (belt.IsItemEquipped(item)) return "loadout-failed";
+                var quantity = Math.Min((long)int.MaxValue, (long)inventory.GetQuantity(item));
+                if (quantity < 1) return "loadout-missing";
+                changes.Add(() => {
+                    equipping.EquipItem(item, capability.CanEquipQuantity ? (int)quantity : 1, slot);
+                    return activeSlot.Equipped?.Item == item && activeSlot.Quantity > 0;
+                });
+            }
+            foreach (var change in changes) if (!change()) return "loadout-failed";
+        }
         var result = component switch
         {
             WoodcuttingActionComponent wood => StartTree(game, wood, target),
@@ -276,6 +321,7 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
             elapsed = 0;
             duration = runMinutes * 60000;
             outcome = null;
+            trackerError = null;
             goalExperience = experience;
             goalLevel = mode == "level" ? value : 0;
             goalQuantity = mode is "item" or "owned" or "spent" or "remaining" or "recipes" ? value : 0;

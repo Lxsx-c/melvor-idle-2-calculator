@@ -22,7 +22,7 @@ function readRemoteInstallation(file) {
   }
 }
 
-function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, installationFile, fetchRemote = globalThis.fetch, interval = 4000 }) {
+function createRemoteQueue({ runner, readQueues, readCharacter, syncSave, accountCookie, installationFile, fetchRemote = globalThis.fetch, interval = 4000 }) {
   const pauseFile = installationFile && installationFile + '.paused';
   let device;
   let timer;
@@ -41,15 +41,17 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
 
   function localQueues() {
     const { characterId, queues, manualSave } = readQueues();
-    return { characterId, queues: queues.map(queue => ({ ...queue,
+    return { characterId, queues: (runner ? queues : []).map(queue => ({ ...queue,
       revision: createHash('sha256').update(JSON.stringify([characterId, queue.steps, queue.repeat,
         ...(manualSave ? [manualSave] : [])]))
         .digest('hex').slice(0, 32)
     })) };
   }
 
-  function execute(command) {
+  function execute(command, signal) {
     if (!Number.isSafeInteger(command.expires) || command.expires <= Date.now()) return 'expired';
+    if (command.kind === 'sync-save') return syncSave?.(signal) ?? 'failed';
+    if (!runner) return 'failed';
     if (command.kind === 'restart') {
       if (!runner.restart) return 'failed';
       try { runner.restart(); return 'accepted'; }
@@ -61,8 +63,13 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
     }
     if (command.kind === 'resume') {
       if (!runner.resume) return 'failed';
-      try { runner.resume(command.queue); return 'accepted'; }
-      catch (error) { return ['busy', 'queue-changed'].includes(error.message) ? error.message : 'failed'; }
+      const { characterId } = localQueues();
+      if (!characterId) return 'character-unavailable';
+      try { runner.resume(command.queue, characterId); return 'accepted'; }
+      catch (error) {
+        if (['character-not-found', 'character-mismatch'].includes(error.message)) return 'character-unavailable';
+        return ['busy', 'queue-changed'].includes(error.message) ? error.message : 'failed';
+      }
     }
     if (command.kind !== 'start') return 'failed';
     const { characterId, queues } = localQueues();
@@ -87,13 +94,15 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
   async function poll(connection) {
     try {
       const { characterId, queues } = localQueues();
-      const { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId } = runner.status();
+      const { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId, code, retries } =
+        runner?.status() ?? { state: 'unavailable' };
       const result = await api('poll', {
         queues: queues.map(({ id, name, revision }) => ({ id, name, revision })),
         ready: /^[a-f0-9]{32}$/.test(characterId ?? ''),
-        busy: runner.active(), reliableDelivery: true,
-        ...(runner.restart && { restart: true }),
-        run: { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId }, ack: connection.ack
+        busy: runner?.active() ?? false, reliableDelivery: true,
+        ...(syncSave && { syncSave: true }),
+        ...(runner?.restart && { restart: true }),
+        run: { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId, code, retries }, ack: connection.ack
       }, connection.headers, AbortSignal.any([connection.abort.signal, AbortSignal.timeout(10000)]));
       if (device !== connection) return;
       if (result.status === 401) {
@@ -110,7 +119,8 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
         for (const [id, entry] of connection.completed) if (entry.expires <= now) connection.completed.delete(id);
         let entry = connection.completed.get(command.id);
         if (!entry) {
-          entry = { expires: command.expires, result: execute(command) };
+          entry = { expires: command.expires, result: await execute(command, connection.abort.signal) };
+          if (device !== connection) return;
           connection.completed.set(command.id, entry);
         }
         connection.ack = { id: command.id, result: entry.result };
@@ -137,7 +147,7 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
   }
 
   async function enable(name = 'Windows') {
-    if (!runner) return 'unavailable';
+    if (!runner && !syncSave) return 'unavailable';
     if (device) return state;
     if (enabling) return 'connecting';
     const cookie = accountCookie();
@@ -188,7 +198,7 @@ function createRemoteQueue({ runner, readQueues, readCharacter, accountCookie, i
     return entries;
   }
 
-  return { enable, disable, devices, status: () => runner ? enabling ? 'connecting' : state : 'unavailable' };
+  return { enable, disable, devices, status: () => runner || syncSave ? enabling ? 'connecting' : state : 'unavailable' };
 }
 
 module.exports = { createRemoteQueue };

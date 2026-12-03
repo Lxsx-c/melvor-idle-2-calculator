@@ -13,6 +13,92 @@ const targets = new Map([
 ]);
 const steps = [...targets.keys()].map(key => ({ key, minutes: 10 }));
 
+test('a stopped queue can be resumed after restarting the tool and uses the current save', async () => {
+  const characterId = '1'.repeat(32);
+  let disk;
+  const options = {
+    resolveCharacter: id => id === characterId ? { name: 'Player', saveHash: 'fresh-save' } : undefined,
+    loadCheckpoint: () => disk && JSON.parse(disk),
+    saveCheckpoint: value => { disk = value && JSON.stringify(value); }
+  };
+  let waitCalls = 0;
+  const first = createActionRunner({ connect: async () => {}, send: async operation =>
+    operation === 'start' ? 'started' : operation === 'stop' ? 'stopped' : 'running:275000' }, targets, {
+    ...options, wait: async (_ms, _value, { signal }) => {
+      if (++waitCalls > 1) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+  });
+  first.start(steps.slice(0, 1), 'Player', false, characterId, 'prior-save');
+  await turn();
+  first.cancel();
+  await turn();
+  assert.equal(first.status().state, 'cancelled');
+  assert.equal(JSON.parse(disk).step.minutes, 5);
+  assert(!disk.includes('prior-save'));
+  const calls = [];
+  const second = createActionRunner({ connect: async () => {}, send: async (operation, details) => {
+    if (operation !== 'start') return 'completed';
+    calls.push(details);
+    return 'started';
+  } }, targets, { ...options, wait: async () => {} });
+  assert.equal(second.status().state, 'resume-available');
+  assert.throws(() => second.resume(second.status().resumeId, '2'.repeat(32)), /character-mismatch/);
+  second.resume(second.status().resumeId, characterId);
+  await turn();
+  assert.equal(calls[0].minutes, 5);
+  assert.equal(calls[0].saveHash, 'fresh-save');
+  assert.equal(second.status().state, 'completed');
+  assert.equal(disk, undefined);
+});
+
+test('transient failures on start and inspection retry under the original lease', async () => {
+  const leases = [];
+  const retries = [];
+  let starts = 0;
+  let inspections = 0;
+  const bridge = {
+    connect: async () => {},
+    connected: () => true,
+    async send(operation, { lease }) {
+      leases.push(lease);
+      if (operation === 'start') {
+        if (++starts === 1) throw new Error('bridge-unavailable');
+        return 'started';
+      }
+      assert.equal(operation, 'inspect');
+      if (++inspections === 1) throw Object.assign(new Error(), { code: 'EBUSY' });
+      return 'completed';
+    }
+  };
+  const runner = createActionRunner(bridge, targets, {
+    wait: async () => {}, report: (event, data) => { if (event === 'queue_connection_retry') retries.push(data.operation); }
+  });
+  runner.start(steps.slice(0, 1), 'Player', false);
+  await turn();
+  assert.equal(runner.status().state, 'completed');
+  assert.deepEqual(retries, ['start', 'inspect']);
+  assert.equal(new Set(leases).size, 1);
+});
+
+test('queue loadouts preserve unequip and reject a tool in the wrong slot', async () => {
+  const started = [];
+  const bridge = { connect: async () => {}, send: async (operation, data) => {
+    if (operation !== 'start') return 'completed';
+    started.push(data.loadout);
+    return 'started';
+  } };
+  const runner = createActionRunner(bridge, targets, {
+    wait: async () => {},
+    toolSlots: { Woodcutting: [{ id: 'Tool', type: 'Axe' }, { id: 'Potion', type: 'Potion' }] },
+    items: { TreeAxe: { skillTool: { slotType: 'Axe' } } }
+  });
+  assert.throws(() => runner.start([{ ...steps[0], loadout: [{ slot: 'Potion', item: 'TreeAxe' }] }], 'Player', false), /invalid-queue/);
+  const loadout = [{ slot: 'Potion', item: null }, { slot: 'Tool', item: 'TreeAxe' }];
+  runner.start([{ ...steps[0], loadout }], 'Player', false);
+  await turn();
+  assert.deepEqual(started, [loadout]);
+});
+
 test('a blocked queue resumes at the failed step and rejects a stale checkpoint', async () => {
   const attempted = [];
   const bridge = { connect: async () => {}, send: async (operation, { target }) => {

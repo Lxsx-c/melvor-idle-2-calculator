@@ -35,10 +35,14 @@ let reportedBrowserError = false;
 function reportBrowserError(event) {
   if (webMode || reportedBrowserError) return;
   reportedBrowserError = true;
-  const script = event?.filename?.split('/').pop();
+  const location = event?.filename && /\/([^/]+\.js)$/.exec(event.filename);
+  const script = location?.[1];
+  const name = (event.error ?? event.reason)?.name;
+  const kind = ['TypeError', 'ReferenceError', 'RangeError', 'SyntaxError', 'AbortError'].includes(name) ? name : 'Error';
   const source = ['language.js', 'rank.js', 'production.js', 'action-queue.js', 'statistics.js', 'ui.js', 'shop.js', 'quests.js', 'item-lookup.js', 'experience.js', 'xp-progress.js', 'combat.js', 'combat-model.js', 'combat-training.js', 'skill-training.js', 'preferences.js', 'choices.js'].includes(script)
-    ? '/' + script + '/' + (event.lineno || 0) : '';
-  fetch('diagnostics/client-error' + source, { method: 'POST', keepalive: true }).catch(() => {});
+    ? '/' + script + '/' + (event.lineno || 0) + '/' + (event.colno || 0) : '';
+  fetch('diagnostics/client-error' + source + '?kind=' + kind + '&stage=' +
+    (event.type === 'unhandledrejection' ? 'promise' : 'script'), { method: 'POST', keepalive: true }).catch(() => {});
 }
 window.addEventListener('error', reportBrowserError);
 window.addEventListener('unhandledrejection', reportBrowserError);

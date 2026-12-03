@@ -4,6 +4,46 @@ const { createServer } = require('node:http');
 const { once } = require('node:events');
 const { createDesktopAccount } = require('../desktop-account.cjs');
 
+test('remembering a desktop account is opt-in, restores on restart, and clears on sign-out', async () => {
+  const login = { username: 'CaseSensitive', password: 'fixture-only-password' };
+  let saved;
+  const storage = {
+    read: async () => saved,
+    save: async data => { saved = data; },
+    clear: async () => { saved = undefined; }
+  };
+  let calls = 0;
+  const upstream = async (url, options) => {
+    if (url.endsWith('/sign-out')) return Response.json({ success: true });
+    assert(url.endsWith('/sign-in/username'));
+    assert.equal(options.method, 'POST');
+    assert.deepEqual(JSON.parse(options.body), login);
+    calls++;
+    return Response.json({ user: { username: login.username }, session: { token: 'fixture-token' } },
+      { headers: { 'Set-Cookie': '__Secure-melvor2calc.session_token=fixture-cookie' } });
+  };
+  const host = '127.0.0.1:8080';
+  async function call(handle, route, data) {
+    const request = require('node:stream').Readable.from(data ? [Buffer.from(JSON.stringify(data))] : []);
+    request.method = data ? 'POST' : 'GET';
+    request.headers = { origin: 'http://' + host, 'x-calculator-account': '1', 'content-type': 'application/json' };
+    return handle(route, host, request, null, (_, body) => JSON.parse(JSON.stringify(body)));
+  }
+  const first = createDesktopAccount(upstream, undefined, storage);
+  await call(first, 'login', login);
+  assert.equal(saved, undefined);
+  await call(first, 'login', { ...login, remember: true });
+  assert.deepEqual(saved, login);
+  const reopened = createDesktopAccount(upstream, undefined, storage);
+  assert.deepEqual(await call(reopened, 'session'), { user: null });
+  assert.deepEqual(await call(reopened, 'restore', {}), { user: { username: login.username } });
+  assert.equal(calls, 3);
+  await call(reopened, 'logout', {});
+  assert.equal(saved, undefined);
+  assert.deepEqual(await call(createDesktopAccount(upstream, undefined, storage), 'restore', {}), { user: null });
+  assert.equal(calls, 3);
+});
+
 test('desktop username authentication keeps credentials and the upstream session out of local responses', async t => {
   const cookie = '__Secure-melvor2calc.session_token=private-signed-value';
   const user = { username: 'sample', name: 'Sample' };

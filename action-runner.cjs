@@ -3,13 +3,85 @@ const { randomUUID } = require('node:crypto');
 const { directQueueSkills } = require('./game-bridge.cjs');
 
 function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
-  characterTimeout = 90000, now = () => performance.now() } = {}) {
+  characterTimeout = 90000, now = () => performance.now(), report = () => {}, toolSlots = {}, items = {},
+  loadCheckpoint, saveCheckpoint, resolveCharacter } = {}) {
   let controller;
   let queueTask;
   let restartTask;
   let checkpoint;
   let status = { state: 'idle', skills: directQueueSkills };
-  const setStatus = (state, detail = {}) => { status = { state, skills: directQueueSkills, ...detail }; };
+  function storeCheckpoint(value) {
+    checkpoint = value;
+    try { saveCheckpoint?.(value); } catch (error) {
+      report('queue_checkpoint_error', { code: error?.code });
+    }
+  }
+  const setStatus = (state, detail = {}) => {
+    if (state !== status.state && !['running', 'paused', 'switching'].includes(state)) {
+      report('queue_state', { state, step: detail.step, round: detail.round, code: detail.code, retries: detail.retries });
+    }
+    status = { state, skills: directQueueSkills, ...detail };
+  };
+
+  function normalizeSteps(steps, character) {
+    if (typeof character !== 'string' || !character.trim() || character.length > 120 ||
+        !Array.isArray(steps) || !steps.length || steps.length > 200) {
+      throw new Error('invalid-queue');
+    }
+    return steps.map(step => {
+      const definition = targets.get(step?.key);
+      if (!definition || !Number.isInteger(step.minutes) || step.minutes < 0 || step.minutes > 1440) {
+        throw new Error('invalid-queue');
+      }
+      let goal;
+      if (step.goal != null) {
+        const { type, value, item } = step.goal;
+        const max = type === 'level' ? 120 : 1000000000;
+        const items = type === 'item' || type === 'owned' ? definition.items :
+          type === 'spent' || type === 'remaining' ? definition.materials : null;
+        const itemGoal = ['item', 'owned', 'spent', 'remaining'].includes(type);
+        const min = type === 'remaining' ? 0 : 1;
+        if (!['level', 'item', 'owned', 'spent', 'remaining', 'recipes'].includes(type) ||
+            !Number.isInteger(value) || value < min || value > max ||
+            (type === 'recipes' && !definition.crafting) || (itemGoal && !items?.includes(item))) throw new Error('invalid-queue');
+        goal = itemGoal ? { type, value, item } : { type, value };
+      }
+      const { skill, target } = definition;
+      let loadout;
+      if (step.loadout != null) {
+        const slots = toolSlots[skill] ?? [];
+        if (!Array.isArray(step.loadout) || step.loadout.length > slots.length) throw new Error('invalid-queue');
+        const selectedSlots = new Set();
+        const selectedItems = new Set();
+        loadout = step.loadout.map(entry => {
+          const slot = slots.find(row => row.id === entry?.slot);
+          const item = entry?.item;
+          if (!slot || selectedSlots.has(slot.id) ||
+              (item !== null && (typeof item !== 'string' || selectedItems.has(item) ||
+                !Object.hasOwn(items, item) || items[item].skillTool?.slotType !== slot.type))) throw new Error('invalid-queue');
+          selectedSlots.add(slot.id);
+          if (item !== null) selectedItems.add(item);
+          return { slot: slot.id, item };
+        });
+      }
+      return { key: step.key, skill, target, minutes: step.minutes, ...(goal && { goal }), ...(loadout?.length && { loadout }) };
+    });
+  }
+
+  try {
+    const saved = loadCheckpoint?.();
+    if (saved && /^[a-f0-9-]{36}$/i.test(saved.id) && /^[a-f0-9]{32}$/i.test(saved.characterId) &&
+        Number.isSafeInteger(saved.index) && saved.index >= 0 && saved.index < saved.steps?.length &&
+        Number.isSafeInteger(saved.round) && saved.round > 0) {
+      const steps = normalizeSteps(saved.steps, saved.character);
+      const [step] = normalizeSteps([saved.step], saved.character);
+      if (step.key === steps[saved.index].key) {
+        checkpoint = { ...saved, steps, step };
+        setStatus('resume-available', { step: saved.index + 1, totalSteps: steps.length, round: saved.round,
+          stepKey: step.key, resumeId: saved.id });
+      }
+    }
+  } catch { report('queue_checkpoint_invalid', {}); }
 
   async function run(steps, character, characterId, saveHash, repeat, signal, resume) {
     const totalSteps = steps.length;
@@ -30,18 +102,41 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         let started = false;
         let characterDeadline;
         let latestProgress;
-        function interrupted(state) {
-          checkpoint = { id: randomUUID(), steps, character, characterId, saveHash, repeat, index, round, step, ranStep };
+        let lastCheckpointAt = -Infinity;
+        const checkpointId = randomUUID();
+        async function sendWithRetry(operation, payload, duration) {
+          for (let retries = 1; ; retries++) {
+            try {
+              return await bridge.send(operation, payload, signal);
+            } catch (error) {
+              const code = error?.code ?? error?.message;
+              if (signal.aborted || !['bridge-unavailable', 'EACCES', 'EPERM', 'EBUSY', 'ENOENT'].includes(code) ||
+                  bridge.connected?.() !== true) throw error;
+              if ([1, 5, 15].includes(retries)) report('queue_connection_retry', { operation, step: stepNumber, round, code, retries });
+              setStatus('reconnecting', { ...runStep, ...latestProgress, duration, code, retries });
+              await wait(Math.min(10000, 1000 * retries), undefined, { signal });
+            }
+          }
+        }
+        function saveProgress() {
+          const value = { id: checkpointId, steps, character, characterId, repeat, index, round, step, ranStep };
           if (latestProgress?.current !== undefined && ['item', 'spent', 'recipes'].includes(step.goal?.type)) {
-            const value = Math.max(1, (latestProgress.target ?? step.goal.value) - latestProgress.current);
-            checkpoint.step = { ...step, goal: { ...step.goal, value } };
+            const remaining = Math.max(1, (latestProgress.target ?? step.goal.value) - latestProgress.current);
+            value.step = { ...step, goal: { ...step.goal, value: remaining } };
           }
-          if (!step.goal && latestProgress?.remaining > 0) {
-            checkpoint.step = { ...step, minutes: Math.ceil(latestProgress.remaining / 60000) };
+          if (latestProgress?.remaining > 0 && step.minutes > 0) {
+            value.step = { ...value.step, minutes: Math.ceil(latestProgress.remaining / 60000) };
           }
-          setStatus(state, { ...runStep, resumeId: checkpoint.id });
+          if (!resolveCharacter) value.saveHash = saveHash;
+          storeCheckpoint(value);
+          lastCheckpointAt = now();
+        }
+        function interrupted(state) {
+          saveProgress();
+          setStatus(state, { ...runStep, resumeId: checkpointId });
         }
         try {
+          saveProgress();
           setStatus('switching', runStep);
           while (true) {
             signal.throwIfAborted();
@@ -51,8 +146,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             }
             mayOwnAction = true;
             const { key, ...command } = step;
-            const result = await bridge.send('start', { ...command, character, characterId, lease,
-              ...(saveHash && { saveHash }) }, signal);
+            const result = await sendWithRetry('start', { ...command, character, characterId, lease,
+              ...(saveHash && { saveHash }) });
             if (result === 'started') {
               started = ranStep = true;
               break;
@@ -61,7 +156,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             if (result === 'completed') break;
             setStatus(result, runStep);
             if (!['character-required', 'character-loading', 'character-mismatch', 'paused'].includes(result)) {
-              if (['materials', 'locked', 'hunting-trap', 'action-in-use'].includes(result)) interrupted(result);
+              if (['materials', 'locked', 'hunting-trap', 'action-in-use',
+                'loadout-unavailable', 'loadout-locked', 'loadout-missing', 'loadout-failed'].includes(result)) interrupted(result);
               return;
             }
             if (result === 'paused') {
@@ -81,7 +177,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           setStatus('running', { ...runStep, duration, remaining: duration || -1 });
           while (true) {
             await wait(checkEvery, undefined, { signal });
-            const next = await bridge.send('inspect', { lease }, signal);
+            const next = await sendWithRetry('inspect', { lease }, duration);
             const progress = /^(running|paused):(-?\d+)(?::(\d+):(\d+))?$/.exec(next);
             if (progress) {
               const current = progress[3] == null ? undefined : Number(progress[3]);
@@ -89,6 +185,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               const sampled = now();
               const remaining = Number(progress[2]);
               latestProgress = { current, target, remaining };
+              if (sampled - lastCheckpointAt >= 15000) saveProgress();
               if (initial !== undefined && status.state === 'running' && progress[1] === 'running') {
                 activeElapsed += remaining >= 0 && status.remaining >= remaining ?
                   status.remaining - remaining : Math.max(0, sampled - lastSample);
@@ -109,8 +206,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             return;
           }
         } catch (error) {
-          if (!signal.aborted && (error.message === 'bridge-unavailable' || started)) {
-            interrupted(error.message === 'bridge-unavailable' ? 'bridge-unavailable' : 'failed');
+          if (!signal.aborted && (['bridge-unavailable', 'game-closed'].includes(error.message) || started)) {
+            interrupted(['bridge-unavailable', 'game-closed'].includes(error.message) ? error.message : 'failed');
             return;
           }
           throw error;
@@ -123,21 +220,29 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               setStatus('cancel-unconfirmed', runStep);
             }
           }
+          if (signal.aborted) {
+            saveProgress();
+            setStatus(status.state === 'cancel-unconfirmed' ? 'cancel-unconfirmed' : 'cancelled',
+              { ...runStep, resumeId: checkpointId });
+          }
         }
       }
     } while (repeat && ranStep);
-    setStatus('completed', { totalSteps, round });
+    if (!signal.aborted) {
+      storeCheckpoint(undefined);
+      setStatus('completed', { totalSteps, round });
+    }
   }
 
   function launch(steps, character, repeat, characterId, saveHash, resume) {
-    checkpoint = undefined;
+    if (!resume) storeCheckpoint({ id: randomUUID(), steps, character, characterId, repeat,
+      index: 0, round: 1, step: steps[0], ranStep: false, ...(!resolveCharacter && { saveHash }) });
     controller = new AbortController();
     const { signal } = controller;
     queueTask = run(steps, character, characterId, saveHash, repeat === true, signal, resume).catch(error => {
       const known = ['game-already-open', 'bridge-unavailable', 'bridge-build', 'bridge-package',
         'bridge-override-conflict', 'direct-link-failed'];
       if (status.state !== 'cancel-unconfirmed') {
-        if (!signal.aborted && resume) checkpoint = resume;
         setStatus(signal.aborted ? 'cancelled' : known.includes(error.message) ? error.message : 'failed',
           checkpoint ? { step: checkpoint.index + 1, stepKey: checkpoint.step.key, totalSteps: steps.length,
             round: checkpoint.round, resumeId: checkpoint.id } : {});
@@ -147,50 +252,29 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   }
 
   return {
-    status: () => restartTask ? { state: 'restarting', skills: directQueueSkills } : status,
+    status: () => restartTask ? { state: 'restarting', skills: directQueueSkills } :
+      !controller && checkpoint ? { ...status, resumeId: checkpoint.id, resumeCharacterId: checkpoint.characterId } : status,
     active: () => Boolean(controller || restartTask),
     restart: typeof bridge.restart === 'function' ? () => {
       if (restartTask) throw new Error('busy');
-      checkpoint = undefined;
       controller?.abort();
       restartTask = Promise.resolve(queueTask).then(() => bridge.restart(AbortSignal.timeout(100000)))
         .then(() => setStatus('game-restarted'), () => setStatus('restart-failed'))
         .finally(() => { restartTask = undefined; });
     } : undefined,
-    resume(id) {
+    resume(id, requestedCharacter) {
       if (controller || restartTask) throw new Error('busy');
       if (!checkpoint || checkpoint.id !== id) throw new Error('queue-changed');
       const { steps, character, repeat, characterId, saveHash } = checkpoint;
-      return launch(steps, character, repeat, characterId, saveHash, checkpoint);
+      if (requestedCharacter && characterId !== requestedCharacter) throw new Error('character-mismatch');
+      const selected = resolveCharacter?.(characterId);
+      if (resolveCharacter && !selected) throw new Error('character-not-found');
+      return launch(steps, selected?.name ?? character, repeat, characterId,
+        resolveCharacter ? selected.saveHash : saveHash, checkpoint);
     },
     start(steps, character, repeat, characterId, saveHash) {
       if (controller || restartTask) throw new Error('busy');
-      if (typeof character !== 'string' || !character.trim() || character.length > 120 ||
-          !Array.isArray(steps) || !steps.length || steps.length > 200) {
-        throw new Error('invalid-queue');
-      }
-      const actions = steps.map(step => {
-        const definition = targets.get(step?.key);
-        if (!definition || !Number.isInteger(step.minutes) || step.minutes < 0 || step.minutes > 1440) {
-          throw new Error('invalid-queue');
-        }
-        let goal;
-        if (step.goal != null) {
-          const { type, value, item } = step.goal;
-          const max = type === 'level' ? 120 : 1000000000;
-          const items = type === 'item' || type === 'owned' ? definition.items :
-            type === 'spent' || type === 'remaining' ? definition.materials : null;
-          const itemGoal = ['item', 'owned', 'spent', 'remaining'].includes(type);
-          const min = type === 'remaining' ? 0 : 1;
-          if (!['level', 'item', 'owned', 'spent', 'remaining', 'recipes'].includes(type) ||
-              !Number.isInteger(value) || value < min || value > max ||
-              (type === 'recipes' && !definition.crafting) || (itemGoal && !items?.includes(item))) throw new Error('invalid-queue');
-          goal = itemGoal ? { type, value, item } : { type, value };
-        }
-        const { skill, target } = definition;
-        return { key: step.key, skill, target, minutes: step.minutes, ...(goal && { goal }) };
-      });
-      return launch(actions, character, repeat, characterId, saveHash);
+      return launch(normalizeSteps(steps, character), character, repeat, characterId, saveHash);
     },
     cancel() { controller?.abort(); }
   };

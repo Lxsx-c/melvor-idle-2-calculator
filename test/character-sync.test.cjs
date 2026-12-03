@@ -3,6 +3,21 @@ const assert = require('node:assert/strict');
 const { setTimeout: wait } = require('node:timers/promises');
 const { createCharacterSync } = require('../character-sync.cjs');
 
+test('a single refresh returns a current save without enabling desktop auto-sync', async () => {
+  const snapshots = [];
+  const sync = createCharacterSync({
+    accountCookie: () => 'session=test',
+    readSnapshot: () => ({ snapshot: { profile: { name: 'Player' } } }),
+    fetchSync: async (_url, options) => {
+      snapshots.push(JSON.parse(options.body));
+      return Response.json({ ok: true });
+    }
+  });
+  assert.equal(await sync.syncOnce(new AbortController().signal), 'accepted');
+  assert.deepEqual(snapshots, [{ profile: { name: 'Player' } }]);
+  assert.deepEqual(sync.status(), { active: false, state: 'disabled' });
+});
+
 test('character synchronization requires opt-in and uploads only changed snapshots', async t => {
   const posted = [];
   let cookie;

@@ -14,7 +14,7 @@ const { readChineseNames } = require('./game-labels.cjs');
 const englishLocalePath = 'Locale/en_GB.po';
 const chineseLocalePath = 'Locale/zh_CN.po';
 const marker = /^# Calculator-zh-CN (?:r\d+ )?[a-f0-9]{32}\r?\n/m;
-const localizationRevision = 'r10';
+const localizationRevision = 'r11';
 const currentMarker = new RegExp('^# Calculator-zh-CN ' + localizationRevision + ' [a-f0-9]{32}\\r?\\n');
 const cookingDifficultyTemplates = [
   '[color=#E9DFC1]Your [color=#FFD16D]Proficiency[/color]: 0[/color]',
@@ -29,6 +29,7 @@ const agilityObstacleTemplates = [
   'Damage on Fail: [b]1 - 0[/b]', 'Damage on Fail: [b]1 - {0:N0}[/b]'
 ];
 const formattedScenes = [
+  ['interface_settings_view', ['Shop Category Order', 'Order skill categories in the Shop by the default skill order, or alphabetically']],
   ['cooking_difficulty_view', cookingDifficultyTemplates],
   ['agility_obstacle_view', agilityObstacleTemplates],
   ['current_constellation_view', [

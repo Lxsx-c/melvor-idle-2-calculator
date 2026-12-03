@@ -12,32 +12,47 @@ function createCharacterSync({ accountCookie, readSnapshot, fetchSync = globalTh
     state = 'disabled';
   }
 
+  async function sendSnapshot(snapshot, cookie, signal) {
+    const body = JSON.stringify(snapshot);
+    if (Buffer.byteLength(body) > 512 * 1024) return 'too-large';
+    const response = await fetchSync(accountOrigin + '/api/sync', {
+      method: 'POST', redirect: 'error', body,
+      headers: { Cookie: cookie, Origin: accountOrigin, 'Content-Type': 'application/json' },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])
+    });
+    if (response.status === 401) return 'sign-in';
+    if (!response.ok) throw new Error('sync-failed');
+    const result = await response.json().catch(() => null);
+    return result?.stale ? 'newer-on-account' : 'synced';
+  }
+
+  async function syncOnce(signal) {
+    const cookie = accountCookie();
+    if (!cookie) return 'failed';
+    try {
+      const result = readSnapshot();
+      if (!result?.snapshot) return 'character-unavailable';
+      const sent = await sendSnapshot(result.snapshot, cookie, signal);
+      return ['synced', 'newer-on-account'].includes(sent) ? 'accepted' : 'failed';
+    } catch { return 'failed'; }
+  }
+
   async function sync(current) {
     try {
       const result = readSnapshot(current.stamp);
       if (!result) state = 'no-character';
       else if (result.snapshot) {
-        const body = JSON.stringify(result.snapshot);
-        if (Buffer.byteLength(body) > 512 * 1024) {
-          state = 'too-large';
-        } else {
-          const response = await fetchSync(accountOrigin + '/api/sync', {
-            method: 'POST', redirect: 'error', body,
-            headers: { Cookie: accountCookie() ?? '', Origin: accountOrigin, 'Content-Type': 'application/json' },
-            signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(10000)])
-          });
-          if (session !== current) return;
-          if (response.status === 401) {
+        const sent = await sendSnapshot(result.snapshot, accountCookie() ?? '', current.abort.signal);
+        if (session !== current) return;
+        if (sent === 'sign-in') {
             disable();
             state = 'sign-in';
             return;
-          }
-          if (!response.ok) throw new Error('sync-failed');
-          const resultState = await response.json().catch(() => null);
-          if (session !== current) return;
+        }
+        state = sent;
+        if (sent !== 'too-large') {
           current.stamp = result.stamp;
-          current.acceptedState = resultState?.stale ? 'newer-on-account' : 'synced';
-          state = current.acceptedState;
+          current.acceptedState = sent;
         }
       } else state = current.acceptedState ?? 'synced';
     } catch {
@@ -61,7 +76,7 @@ function createCharacterSync({ accountCookie, readSnapshot, fetchSync = globalTh
     void sync(session);
   }
 
-  return { enable, disable, status: () => ({ active: !!session, state }) };
+  return { enable, disable, syncOnce, status: () => ({ active: !!session, state }) };
 }
 
 module.exports = { createCharacterSync };

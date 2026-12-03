@@ -17,6 +17,7 @@ const { installUpdate, installedUpdates } = require('./updater.cjs');
 const { createActionRunner } = require('./action-runner.cjs');
 const { createGameBridge, directQueueSkills, hasBridgeAssembly } = require('./game-bridge.cjs');
 const { accountOrigin, createDesktopAccount, readAccountJson } = require('./desktop-account.cjs');
+const { createDesktopCredentialStore } = require('./desktop-credentials.cjs');
 const { createRemoteQueue } = require('./remote-queue.cjs');
 const { createCharacterSync } = require('./character-sync.cjs');
 const preferencesLimit = 512 * 1024;
@@ -204,12 +205,23 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   const gameBridge = process.platform === 'win32' &&
     (!standalone || path.basename(source).toLowerCase() === 'melvor2.exe') &&
     hasBridgeAssembly()
-    ? createGameBridge(game) : undefined;
-  const actionRunner = gameBridge && dataSource !== 'last-readable-build' ? createActionRunner(gameBridge, directTargets) : undefined;
+    ? createGameBridge(game, { report: log.record }) : undefined;
+  const checkpointFile = path.join(root, 'calculator-queue-checkpoint.json');
+  const actionRunner = gameBridge && dataSource !== 'last-readable-build' ? createActionRunner(gameBridge, directTargets, {
+    report: log.record, toolSlots: catalog.skillToolSlots, items: catalog.items, resolveCharacter: queueCharacter,
+    loadCheckpoint() {
+      if (!fs.existsSync(checkpointFile) || fs.statSync(checkpointFile).size > preferencesLimit) return;
+      return JSON.parse(fs.readFileSync(checkpointFile, 'utf8'));
+    },
+    saveCheckpoint(value) {
+      if (!value) return fs.rmSync(checkpointFile, { force: true });
+      writeLocalJson(checkpointFile, value);
+    }
+  }) : undefined;
   const desktopAccount = createDesktopAccount(globalThis.fetch, () => {
     remoteQueue.disable();
     characterSync.disable();
-  });
+  }, createDesktopCredentialStore());
   const characterSync = createCharacterSync({
     accountCookie: desktopAccount.cookie,
     readSnapshot(previous) {
@@ -230,6 +242,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   });
   const remoteQueue = createRemoteQueue({
     runner: actionRunner, accountCookie: desktopAccount.cookie,
+    syncSave: characterSync.syncOnce,
     installationFile: path.join(root, 'calculator-remote-installation.txt'),
     readQueues() {
       const id = queuePreferencesData.character;
@@ -477,7 +490,11 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       return (async () => {
         try {
           if (route === 'action-runner/cancel') actionRunner.cancel();
-          else if (route === 'action-runner/resume') actionRunner.resume((await readAccountJson(request))?.resumeId);
+          else if (route === 'action-runner/resume') {
+            const data = await readAccountJson(request);
+            if (typeof data?.characterId !== 'string' || !/^[a-f0-9]{32}$/i.test(data.characterId)) throw new Error('character-not-found');
+            actionRunner.resume(data.resumeId, data.characterId.toLowerCase());
+          }
           else if (route === 'action-runner/start') {
             const chunks = [];
             let length = 0;
@@ -497,7 +514,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
           } else return json(response, { state: 'failed' }, 404);
           return json(response, actionRunner.status());
         } catch (error) {
-          const state = ['busy', 'invalid-queue', 'queue-changed'].includes(error.message) ? error.message :
+          const state = ['busy', 'invalid-queue', 'queue-changed', 'character-mismatch', 'character-not-found'].includes(error.message) ? error.message :
             error.name === 'AbortError' ? 'cancelled' : 'failed';
           return json(response, { state }, 409);
         }
@@ -561,10 +578,15 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       response.writeHead(204).end();
       return;
     }
-    const browserError = /^diagnostics\/client-error(?:\/(language|rank|production|action-queue|statistics|ui|shop|quests|item-lookup|experience|xp-progress|combat|combat-model|combat-training|skill-training|preferences|choices)\.js\/(\d{1,6}))?$/.exec(route);
+    const browserError = /^diagnostics\/client-error(?:\/(language|rank|production|action-queue|statistics|ui|shop|quests|item-lookup|experience|xp-progress|combat|combat-model|combat-training|skill-training|preferences|choices)\.js\/(\d{1,6})(?:\/(\d{1,6}))?)?$/.exec(route);
     if (browserError && request.method === 'POST') {
+      const details = new URLSearchParams(request.url.slice(pathname.length));
       if (loggedClientErrors++ < 20) log.record('browser_error', {
-        script: browserError[1], line: browserError[2] && Number(browserError[2])
+        script: browserError[1], line: browserError[2] && Number(browserError[2]),
+        column: browserError[3] && Number(browserError[3]),
+        kind: /^(?:TypeError|ReferenceError|RangeError|SyntaxError|AbortError)$/.test(details.get('kind'))
+          ? details.get('kind') : 'Error',
+        stage: details.get('stage') === 'promise' ? 'promise' : 'script'
       });
       response.writeHead(204).end();
       return;

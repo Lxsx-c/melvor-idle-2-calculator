@@ -163,7 +163,7 @@ async function closeInstalledGame(executable, linkedExecutable, signal) {
   });
 }
 
-function createGameBridge(game) {
+function createGameBridge(game, { report = () => {} } = {}) {
   let session;
   async function restart(signal) {
     await verifyBridgeRuntime(gameAssemblyPath(game), signal);
@@ -241,6 +241,7 @@ function createGameBridge(game) {
   }
 
   async function send(operation, params, signal, timeout = 12000) {
+    if (!session || session.child.exitCode !== null || session.child.signalCode !== null) throw new Error('game-closed');
     const { directory, child } = session;
     const id = randomUUID();
     const request = path.join(directory, 'request.json');
@@ -254,21 +255,28 @@ function createGameBridge(game) {
       await fs.rename(pending, request);
       while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
         const raw = await fs.readFile(response, 'utf8').catch(error => {
-          if (error.code !== 'ENOENT') throw error;
+          if (!['ENOENT', 'EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
         });
         if (raw) {
-          const reply = JSON.parse(raw);
-          if (reply.id === id) return reply.state;
+          let reply;
+          try { reply = JSON.parse(raw); } catch { /* Wait for the game to publish a complete response. */ }
+          if (reply?.id === id) {
+            if (reply.state === 'game-error' && typeof reply.errorKind === 'string' &&
+                /^[a-zA-Z][a-zA-Z0-9]{0,63}$/.test(reply.errorKind)) {
+              report('queue_game_error', { operation, kind: reply.errorKind });
+            }
+            return reply.state;
+          }
         }
         await delay(150, undefined, { signal });
       }
-      throw new Error('bridge-unavailable');
+      throw new Error(child.exitCode === null && child.signalCode === null ? 'bridge-unavailable' : 'game-closed');
     } finally {
       await fs.rm(pending, { force: true }).catch(() => {});
       await fs.rm(request, { force: true }).catch(() => {});
     }
   }
-  return { connect, send, restart };
+  return { connect, send, restart, connected: () => Boolean(session && session.child.exitCode === null && session.child.signalCode === null) };
 }
 
 module.exports = { directQueueSkills, createGameBridge, prepareLinkedGame, hasBridgeAssembly };

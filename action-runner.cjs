@@ -9,6 +9,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   let queueTask;
   let restartTask;
   let checkpoint;
+  let activePlan;
   let status = { state: 'idle', skills: directQueueSkills };
   function storeCheckpoint(value) {
     checkpoint = value;
@@ -83,17 +84,19 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
     }
   } catch { report('queue_checkpoint_invalid', {}); }
 
-  async function run(steps, character, characterId, saveHash, repeat, signal, resume) {
+  async function run(steps, character, characterId, saveHash, repeat, signal, resume, restartGame) {
     const totalSteps = steps.length;
     let round = (resume?.round ?? 1) - 1;
     setStatus('connecting', { totalSteps });
-    await bridge.connect(signal);
+    if (restartGame) await bridge.restart(signal);
+    else await bridge.connect(signal);
     let ranStep;
     do {
       round++;
       ranStep = resume?.ranStep ?? false;
       for (let index = resume?.index ?? 0; index < steps.length; index++) {
         const step = resume?.step ?? steps[index];
+        const resumedStepElapsed = Math.max(0, Number(resume?.stepElapsed) || 0);
         resume = undefined;
         const stepNumber = index + 1;
         const runStep = { step: stepNumber, totalSteps, round, stepKey: step.key, goalType: step.goal?.type };
@@ -102,6 +105,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         let started = false;
         let characterDeadline;
         let latestProgress;
+        let stepElapsed = 0;
+        const timing = () => ({ stepElapsed: resumedStepElapsed + stepElapsed });
         let lastCheckpointAt = -Infinity;
         const checkpointId = randomUUID();
         async function sendWithRetry(operation, payload, duration) {
@@ -113,13 +118,13 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               if (signal.aborted || !['bridge-unavailable', 'EACCES', 'EPERM', 'EBUSY', 'ENOENT'].includes(code) ||
                   bridge.connected?.() !== true) throw error;
               if ([1, 5, 15].includes(retries)) report('queue_connection_retry', { operation, step: stepNumber, round, code, retries });
-              setStatus('reconnecting', { ...runStep, ...latestProgress, duration, code, retries });
+              setStatus('reconnecting', { ...runStep, ...latestProgress, ...timing(), duration, code, retries });
               await wait(Math.min(10000, 1000 * retries), undefined, { signal });
             }
           }
         }
         function saveProgress() {
-          const value = { id: checkpointId, steps, character, characterId, repeat, index, round, step, ranStep };
+          const value = { id: checkpointId, steps, character, characterId, repeat, index, round, step, ranStep, ...timing() };
           if (latestProgress?.current !== undefined && ['item', 'spent', 'recipes'].includes(step.goal?.type)) {
             const remaining = Math.max(1, (latestProgress.target ?? step.goal.value) - latestProgress.current);
             value.step = { ...step, goal: { ...step.goal, value: remaining } };
@@ -133,11 +138,11 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         }
         function interrupted(state) {
           saveProgress();
-          setStatus(state, { ...runStep, resumeId: checkpointId });
+          setStatus(state, { ...runStep, ...timing(), resumeId: checkpointId });
         }
         try {
           saveProgress();
-          setStatus('switching', runStep);
+          setStatus('switching', { ...runStep, ...timing() });
           while (true) {
             signal.throwIfAborted();
             if (characterDeadline !== undefined && now() >= characterDeadline) {
@@ -174,16 +179,19 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           let initial = ['item', 'spent', 'recipes'].includes(step.goal?.type) ? 0 : undefined;
           let lastSample = now();
           let activeElapsed = 0;
-          setStatus('running', { ...runStep, duration, remaining: duration || -1 });
+          setStatus('running', { ...runStep, ...timing(), duration, remaining: duration || -1 });
           while (true) {
             await wait(checkEvery, undefined, { signal });
             const next = await sendWithRetry('inspect', { lease }, duration);
-            const progress = /^(running|paused):(-?\d+)(?::(\d+):(\d+))?$/.exec(next);
+            const progress = /^(running|paused):(-?\d+)(?::(\d+):(\d+))?(?:@(\d+))?$/.exec(next);
             if (progress) {
               const current = progress[3] == null ? undefined : Number(progress[3]);
               const target = progress[4] == null ? undefined : Number(progress[4]);
               const sampled = now();
               const remaining = Number(progress[2]);
+              if (progress[5] !== undefined) stepElapsed = Number(progress[5]);
+              else if (remaining >= 0) stepElapsed = Math.max(0, duration - remaining);
+              else if (progress[1] === 'running' && status.state === 'running') stepElapsed += Math.round(sampled - lastSample);
               latestProgress = { current, target, remaining };
               if (sampled - lastCheckpointAt >= 15000) saveProgress();
               if (initial !== undefined && status.state === 'running' && progress[1] === 'running') {
@@ -195,7 +203,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               const completed = (current - initial) / (target - initial);
               const estimatedRemaining = completed > 0 && activeElapsed > 0 ?
                 Math.max(0, Math.ceil(activeElapsed * (1 / completed - 1))) : undefined;
-              setStatus(progress[1], { ...runStep, duration, remaining, initial, current, target,
+              setStatus(progress[1], { ...runStep, ...timing(), duration, remaining, initial, current, target,
                 ...(estimatedRemaining <= 365 * 86400000 && { estimatedRemaining }) });
               continue;
             }
@@ -234,12 +242,13 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
     }
   }
 
-  function launch(steps, character, repeat, characterId, saveHash, resume) {
+  function launch(steps, character, repeat, characterId, saveHash, resume, restartGame = false) {
     if (!resume) storeCheckpoint({ id: randomUUID(), steps, character, characterId, repeat,
       index: 0, round: 1, step: steps[0], ranStep: false, ...(!resolveCharacter && { saveHash }) });
     controller = new AbortController();
+    activePlan = steps.map(({ key, minutes, goal, loadout }) => ({ key, minutes, goal, loadout }));
     const { signal } = controller;
-    queueTask = run(steps, character, characterId, saveHash, repeat === true, signal, resume).catch(error => {
+    queueTask = run(steps, character, characterId, saveHash, repeat === true, signal, resume, restartGame).catch(error => {
       const known = ['game-already-open', 'bridge-unavailable', 'bridge-build', 'bridge-package',
         'bridge-override-conflict', 'direct-link-failed'];
       if (status.state !== 'cancel-unconfirmed') {
@@ -247,13 +256,14 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           checkpoint ? { step: checkpoint.index + 1, stepKey: checkpoint.step.key, totalSteps: steps.length,
             round: checkpoint.round, resumeId: checkpoint.id } : {});
       }
-    }).finally(() => { controller = undefined; queueTask = undefined; });
+    }).finally(() => { controller = undefined; queueTask = undefined; activePlan = undefined; });
     return status;
   }
 
   return {
-    status: () => restartTask ? { state: 'restarting', skills: directQueueSkills } :
-      !controller && checkpoint ? { ...status, resumeId: checkpoint.id, resumeCharacterId: checkpoint.characterId } : status,
+    status: (includePlan = false) => restartTask ? { state: 'restarting', skills: directQueueSkills } :
+      !controller && checkpoint ? { ...status, resumeId: checkpoint.id, resumeCharacterId: checkpoint.characterId } :
+        includePlan && activePlan ? { ...status, plan: activePlan } : status,
     active: () => Boolean(controller || restartTask),
     restart: typeof bridge.restart === 'function' ? () => {
       if (restartTask) throw new Error('busy');
@@ -262,15 +272,16 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         .then(() => setStatus('game-restarted'), () => setStatus('restart-failed'))
         .finally(() => { restartTask = undefined; });
     } : undefined,
-    resume(id, requestedCharacter) {
+    resume(id, requestedCharacter, restartGame = false) {
       if (controller || restartTask) throw new Error('busy');
       if (!checkpoint || checkpoint.id !== id) throw new Error('queue-changed');
+      if (restartGame && (status.state !== 'game-already-open' || !bridge.restart)) throw new Error('queue-changed');
       const { steps, character, repeat, characterId, saveHash } = checkpoint;
       if (requestedCharacter && characterId !== requestedCharacter) throw new Error('character-mismatch');
       const selected = resolveCharacter?.(characterId);
       if (resolveCharacter && !selected) throw new Error('character-not-found');
       return launch(steps, selected?.name ?? character, repeat, characterId,
-        resolveCharacter ? selected.saveHash : saveHash, checkpoint);
+        resolveCharacter ? selected.saveHash : saveHash, checkpoint, restartGame);
     },
     start(steps, character, repeat, characterId, saveHash) {
       if (controller || restartTask) throw new Error('busy');

@@ -8,13 +8,15 @@ const { pipeline } = require('node:stream/promises');
 const { readBasePackageBytes, readPackedFile, withGamePack, basePackagePath, originalBasePackagePath } = require('./game-data.cjs');
 const correctedFormatSources = require('./vendor/own-game-format-fixes.json');
 const runtimeTexts = require('./vendor/own-game-runtime-texts.json');
+const corrections = require('./vendor/game-zh-corrections.json');
+const ownTranslations = require('./vendor/own-game-zh.json');
 const { gameAssemblyPath, needsRuntimeLocalization, localizeRuntime } = require('./game-runtime.cjs');
 const { readChineseNames } = require('./game-labels.cjs');
 
 const englishLocalePath = 'Locale/en_GB.po';
 const chineseLocalePath = 'Locale/zh_CN.po';
 const marker = /^# Calculator-zh-CN (?:r\d+ )?[a-f0-9]{32}\r?\n/m;
-const localizationRevision = 'r11';
+const localizationRevision = 'r15';
 const currentMarker = new RegExp('^# Calculator-zh-CN ' + localizationRevision + ' [a-f0-9]{32}\\r?\\n');
 const cookingDifficultyTemplates = [
   '[color=#E9DFC1]Your [color=#FFD16D]Proficiency[/color]: 0[/color]',
@@ -28,6 +30,12 @@ const agilityObstacleTemplates = [
   '[b]Waiting[/b]', 'Success Chance: 0.00%', 'Success Chance: {0:P2}',
   'Damage on Fail: [b]1 - 0[/b]', 'Damage on Fail: [b]1 - {0:N0}[/b]'
 ];
+const ranchStatusLabels = ['Happiness', 'Hunger', 'Comfort', 'Satisfaction'];
+const ranchStatusTemplates = ranchStatusLabels.flatMap(label => [label + ': 0%', label + ': {0:P0}']);
+const ranchTooltips = Object.keys(ownTranslations).filter(text =>
+  /^(?:Happy Animals, happy farm\.|\[ul\](?:Keep your animals fed every hour\.|Equals the \[b\]Maintenance\[\/b\]|Animals have needs & wants))/.test(text));
+const thievingRewardLabels = { Currency: '货币', Common: '普通', Rare: '稀有' };
+const thievingRewardValues = ['0.00%', '{0:P2}'];
 const formattedScenes = [
   ['interface_settings_view', ['Shop Category Order', 'Order skill categories in the Shop by the default skill order, or alphabetically']],
   ['cooking_difficulty_view', cookingDifficultyTemplates],
@@ -44,12 +52,47 @@ const formattedScenes = [
   ]],
   ['grants_skill_xp_row', ['[b][color=green]+0[/color] Skill XP[/b]', '[b][color=green]+{0:N0}[/color] Skill XP[/b]']],
   ['combat_active_view', ['Select an Area to get started.']],
+  ...['combat_area_category_button', 'select_combat_area_panel'].map(scene =>
+    [scene, ['0 Available', '{0:N0} Available']]),
   ['combat_tutorial', ['Magic & Elements', 'Magic Elements']],
   ['bank_tag_view', ['Double', 'Select all highlighted Items in this Tab']],
+  ['item_notification', ['0 in Bank', '{0:N0} in Bank']],
+  ['ranching_enclosure_view', [...ranchStatusTemplates, 'Happiness', 'Hunger', 'Comfort', 'Satisfaction',
+    'Eat in 6h', 'Treat in 6h', 'Produce in 6h', 'Maintenance', 'Enclosure Modifiers', ...ranchTooltips]],
+  ['ranching_animal_breakdown', [...ranchStatusTemplates, 'Not Sick', 'Wants Pets', 'Dead in 8d',
+    'Satisfaction Checklist', 'Modifiers for this Animal only:', 'Child animals have reduced XP & production.',
+    'Global Modifiers:', 'More Options']],
+  ['ranching_animal_details_view', ['Every 1h', 'Required Food', 'Every 24h']],
+  ['mastery_guild_category_button', ['+2 Points per completion', '+{0:N0} Points per completion']],
+  ['mastery_guild_category_select', ['Task Categories']],
+  ['view_thieving_drops_modal', Object.keys(thievingRewardLabels).flatMap(label =>
+    thievingRewardValues.map(value => label + ' (' + value + ')'))],
   ...['header_experience_component_view', 'header_experience_component_view_combat', 'header_experience_component_view_left',
     'experience_stats_xp_view', 'skill_xp_panel', 'select_constellation_view'].map(scene => [scene, ['Skill XP']])
 ];
-const sceneTextOverrides = { 'Skill XP': '经验' };
+const sceneTextOverrides = {
+  'Skill XP': '经验',
+  '0 in Bank': '库存 0',
+  '{0:N0} in Bank': '库存 {0:N0}',
+  Happiness: '幸福度',
+  Hunger: '饱食',
+  Comfort: '舒适',
+  Satisfaction: '满足度',
+  'Eat in 6h': '进食6h',
+  'Treat in 6h': '零食6h',
+  'Produce in 6h': '6h后产出',
+  'Not Sick': '健康',
+  'Wants Pets': '求抚摸',
+  'Dead in 8d': '8天寿尽',
+  'Every 1h': '每1h',
+  'Every 24h': '每24h',
+  ...Object.fromEntries(ranchTooltips.map(text => [text, ownTranslations[text]
+    .replace('动物开心，农场舒心。', '动物幸福度').replace(' :(', '').replace(' :D', '')])),
+  ...Object.fromEntries(Object.entries(thievingRewardLabels).flatMap(([label, zh]) =>
+    thievingRewardValues.map(value => [label + ' (' + value + ')', zh + ' ' + value]))),
+  ...Object.fromEntries(['幸福', '饱食', '舒适', '满意'].flatMap((label, index) =>
+    ['0%', '{0:P0}'].map(value => [ranchStatusLabels[index] + ': ' + value, label + ': ' + value])))
+};
 const displayFields = new Set([
   'TemplateString', 'Singular', 'Plural', 'Description', 'DisplayName', 'DisplayNameShort', 'Subtitle', 'Backstory',
   'BackstoryBBCode', 'CompletedDescription', 'DialogueText', 'CustomRewards', 'CustomDescription', 'ResistanceName',
@@ -59,9 +102,14 @@ const displayFields = new Set([
 const variables = value => [...value.matchAll(/\{([\w.]+)(?=[:,}])/g)].map(match => match[1]).sort().join('|');
 
 function translatedText(key, dictionary) {
-  const translation = Object.hasOwn(dictionary, key) ? dictionary[key] : undefined;
+  const translation = Object.hasOwn(corrections, key) ? corrections[key]
+    : Object.hasOwn(dictionary, key) ? dictionary[key] : undefined;
   const format = Object.hasOwn(correctedFormatSources, key) ? correctedFormatSources[key] : key;
-  return translation && variables(format) === variables(translation) ? translation : undefined;
+  return translation && variables(format) === variables(translation) ? localizeFormatChoices(translation) : undefined;
+}
+
+function localizeFormatChoices(translation) {
+  return translation.replaceAll('cond:<0?Decreased|>=0?Increased', 'cond:<0?降低|>=0?提高');
 }
 
 function poText(entry, field) {
@@ -94,12 +142,12 @@ function translateLocale(original, dictionary, id, additional = runtimeTexts, of
       if (!key) return entry;
       const identity = JSON.stringify([poText(entry, 'msgctxt'), key]);
       existing.add(identity);
-      const localized = official.get(identity);
+      const localized = Object.hasOwn(corrections, key) ? corrections[key] : official.get(identity);
       const translation = localized && variables(key) === variables(localized) ? localized : translatedText(key, dictionary);
       if (!translation || /^#,.*\bfuzzy\b/m.test(entry)) return entry;
       const plural = localized ? translation : translatedText(poText(entry, 'msgid_plural'), dictionary);
       const result = entry.replace(/^(msgstr(?:\[(\d+)\])?) "[^\n]*"(?:(?:\r?\n)"[^\n]*")*/gm,
-        (_, field, index) => field + ' ' + JSON.stringify(index && index !== '0' && plural ? plural : translation));
+        (_, field, index) => field + ' ' + JSON.stringify(localizeFormatChoices(index && index !== '0' && plural ? plural : translation)));
       if (result !== entry) count++;
       return result;
     } catch {
@@ -109,16 +157,16 @@ function translateLocale(original, dictionary, id, additional = runtimeTexts, of
   const extra = [];
   for (const [key, plural, context] of additional) {
     const identity = JSON.stringify([context, key]);
-    const localized = official.get(identity);
+    const localized = Object.hasOwn(corrections, key) ? corrections[key] : official.get(identity);
     const translation = localized && variables(key) === variables(localized) ? localized : translatedText(key, dictionary);
     if (!translation || existing.has(identity)) continue;
     existing.add(identity);
     const fields = context ? ['msgctxt ' + JSON.stringify(context)] : [];
     fields.push('msgid ' + JSON.stringify(key));
     if (plural) {
-      fields.push('msgid_plural ' + JSON.stringify(plural), 'msgstr[0] ' + JSON.stringify(translation),
-        'msgstr[1] ' + JSON.stringify(translatedText(plural, dictionary) ?? translation));
-    } else fields.push('msgstr ' + JSON.stringify(translation));
+      fields.push('msgid_plural ' + JSON.stringify(plural), 'msgstr[0] ' + JSON.stringify(localizeFormatChoices(translation)),
+        'msgstr[1] ' + JSON.stringify(translatedText(plural, dictionary) ?? localizeFormatChoices(translation)));
+    } else fields.push('msgstr ' + JSON.stringify(localizeFormatChoices(translation)));
     extra.push(fields.join('\n'));
   }
   return { bytes: Buffer.from('# Calculator-zh-CN ' + localizationRevision + ' ' + id + '\n' + locale + '\n\n' + extra.join('\n\n') + '\n'),
@@ -133,12 +181,26 @@ function localizedSceneReplacements(exe, dictionary) {
   const scenes = withGamePack(exe, ({ entries }) => [...entries.keys()]);
   const sceneDictionary = { ...dictionary, ...sceneTextOverrides };
   const bankDictionary = { ...sceneDictionary, Double: '双击' };
-  return formattedScenes.flatMap(([name, templates]) => {
+  const replacements = formattedScenes.flatMap(([name, templates]) => {
     const scene = scenes.find(entry => entry.endsWith('-' + name + '.scn'));
     const result = scene && translateFormattedScene(readPackedFile(exe, scene),
-      name === 'bank_tag_view' ? bankDictionary : sceneDictionary, templates, require('./vendor/own-game-zh.json'));
+      name === 'bank_tag_view' ? bankDictionary : sceneDictionary, templates, ownTranslations);
     return result ? [[scene, result]] : [];
   });
+  const shopScene = scenes.find(entry => entry.endsWith('-shop_purchase_view.scn'));
+  const shopDescription = shopScene && wrapShopDescription(readPackedFile(exe, shopScene));
+  if (shopDescription) replacements.push([shopScene, shopDescription]);
+  return replacements;
+}
+
+function wrapShopDescription(source) {
+  // A PackedScene property points into a shared variant table. Repoint only
+  // Description.autowrap_mode on the verified layout, leaving other nodes alone.
+  const sourceHash = '99fc8d3ba9dd8658c8fdf3de700073ccc9944f595a764be65f759e28d0d92053';
+  if (crypto.createHash('sha256').update(source).digest('hex') !== sourceHash) return null;
+  const bytes = Buffer.from(source);
+  bytes.writeUInt32LE(4, 7703); // Variant 4 is Godot's AUTOWRAP_WORD_SMART (3).
+  return { bytes, count: 1 };
 }
 
 function translateFormattedScene(source, dictionary, templates, fallback = dictionary) {
@@ -304,7 +366,7 @@ function createGameLocalization(exe, log, isOpen = gameIsOpen) {
       const runtime = localizeRuntime(originalRuntime);
       if (currentMarker.test(original) && !runtime) return { state: 'installed' };
       const id = crypto.randomBytes(16).toString('hex');
-      const own = require('./vendor/own-game-zh.json');
+      const own = ownTranslations;
       let official = new Map();
       let names = new Map();
       try {

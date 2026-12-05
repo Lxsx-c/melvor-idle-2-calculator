@@ -10,6 +10,10 @@ function meetsShopCondition(condition, character) {
       return character.dungeonCompletions ? (character.dungeonCompletions[condition.id] ?? 0) >= condition.amount : null;
     case 'SlayerMasterStatistic':
       return character.slayerCompletions ? (character.slayerCompletions[condition.id] ?? 0) >= condition.amount : null;
+    case 'QuestComplete':
+      return character.questProgress ? character.questProgress[condition.id]?.status === 3 : null;
+    case 'MasteryGuildRank':
+      return character.ranks?.[condition.skill]?.includes(condition.rank) ?? null;
     case 'DemoLocked':
       return false;
     default:
@@ -42,7 +46,7 @@ function shopVisibility(upgrade, character, purchased) {
 }
 
 function calculateShoppingList(shop, items, selected, character, scope = 'all', purchaseFilter = 'pending', language = 'zh',
-  formatName = (names, fallback) => names?.[language] ?? fallback) {
+  formatName = (names, fallback) => names?.[language] ?? fallback, upgradesReady = false) {
   const resources = new Map();
   let upgradeCount = 0;
   let hiddenCount = 0;
@@ -58,6 +62,7 @@ function calculateShoppingList(shop, items, selected, character, scope = 'all', 
     const purchased = purchaseFilter === 'pending' ? 0 : bought;
     if (!remaining && !purchased) continue;
     const visibility = shopVisibility(upgrade, character, bought > 0);
+    if (upgradesReady && (!remaining || visibility.state !== 'visible' || visibility.unlocked !== true)) continue;
     if (visibility.state === 'hidden') hiddenCount++;
     if (visibility.state === 'unknown') unknownCount++;
     if (scope === 'visible' && visibility.state !== 'visible') continue;
@@ -151,6 +156,7 @@ function initShop(shop, items) {
   byId('shopClear').addEventListener('click', () => { selected.clear(); refreshSelection(); queuePreferences(); });
   byId('shopSearch').addEventListener('input', renderShop);
   byId('shopShortages').addEventListener('change', renderShop);
+  byId('shopUpgradesReady').addEventListener('change', renderShop);
   byId('shopScope').addEventListener('change', renderShop);
   byId('shopPurchaseFilter').addEventListener('change', renderShop);
   byId('shopLayout').addEventListener('change', renderShop);
@@ -173,7 +179,10 @@ function renderShop() {
   const purchaseFilter = purchases.disabled ? 'pending' : purchases.value;
   const showPurchased = purchaseFilter !== 'pending';
   const showPending = purchaseFilter !== 'purchased';
-  const list = calculateShoppingList(shop, items, selected, character, scope, purchaseFilter, uiLocale(), localizedName);
+  const upgradesReady = byId('shopUpgradesReady');
+  upgradesReady.disabled = !character.date || !showPending || scope === 'reference';
+  const list = calculateShoppingList(shop, items, selected, character, scope, purchaseFilter, uiLocale(), localizedName,
+    upgradesReady.checked && !upgradesReady.disabled);
   const search = byId('shopSearch').value.trim().toLocaleLowerCase();
   const shortages = byId('shopShortages');
   shortages.disabled = !character.date || !showPending;
@@ -378,6 +387,8 @@ function describeShopGate(requirement, shop) {
       return t('完成「{name}」的任务 {count} 次', { name: target, count: requirement.amount });
     case 'QuestComplete':
       return t('完成任务「{name}」', { name: target });
+    case 'MasteryGuildRank':
+      return t('需要精通等级：{name}', { name: target });
     default:
       return null;
   }

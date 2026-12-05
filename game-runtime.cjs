@@ -1,6 +1,6 @@
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { inflateRawSync } = require('node:zlib');
+const { brotliDecompressSync } = require('node:zlib');
 
 const gameAssembly = 'GamesByMalcs.Melvor2';
 const runtimeFolder = assembly => 'data_' + assembly + '_windows_x86_64';
@@ -18,10 +18,24 @@ const build27079290Runtime = '271ed922ff06cf5e73aa2f974ecf3672f1fabff145bea1d595
 const build27079290Localized = '117449674266c77c96984b4c70e9f814bd95c8a834747cea679eb148441f2534';
 const build27079290Duration = '2cec56005e5fe63898d61fe01ab595cbfd0ce8730b75652c2213fcad44739bf3';
 const build27079290DurationSize = 11847168;
+const build27079290Tracking = '64941dc46fcf72d13d27f62cc2e542d1a4f1b00561808a92728a57697ab8a4d5';
+const build27079290Ranching = 'd7ead5152b92d92ed3960eb3ba3a92db00f1e31a9ff94c299333845042ca3c15';
+const ranchingRuntimeTexts = [
+  ['Wants Pets', '想被抚摸'],
+  ["Doesn't want Pets", '无需抚摸'],
+  ['Sick', '生病'],
+  ['Healthy', '健康'],
+  ['Adult', '成年'],
+  ['Infant', '幼崽'],
+  ['Dead in\n{0:numbertime(ms):auto abbr noless:}', '寿命剩余\n{0:numbertime(ms):auto abbr noless:}'],
+  ['Animals: {0:N0}/{1:N0}', '动物：{0:N0}/{1:N0}']
+];
 const queueRuntimes = new Map([
   [build27079290Runtime, build27079290Size],
   [build27079290Localized, build27079290Size],
   [build27079290Duration, build27079290DurationSize],
+  [build27079290Tracking, build27079290DurationSize],
+  [build27079290Ranching, build27079290DurationSize],
   ['0a5a9fff320aaaff781816dee0eee938d61d14982ba7f4523dd8ca31d95f27a9', 11732368],
   [currentRuntime, runtimeSize],
   [priorLocalizedRuntime, priorLocalizedSize],
@@ -30,48 +44,42 @@ const queueRuntimes = new Map([
   [trackingLocalizedRuntime, localizedSize]
 ]);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const localizableRuntimes = new Map([[runtimeSize, currentRuntime], [priorLocalizedSize, priorLocalizedRuntime],
-  [build27079290Size, build27079290Runtime]]);
+const localizableRuntimes = new Map([
+  [build27079290Runtime, build27079290Size],
+  [build27079290Localized, build27079290Size],
+  [build27079290Duration, build27079290DurationSize],
+  [build27079290Tracking, build27079290DurationSize]
+]);
 function needsRuntimeLocalization(original) {
-  if (original.length === build27079290Size) {
-    return [build27079290Runtime, build27079290Localized].includes(digest(original));
-  }
-  const hash = localizableRuntimes.get(original.length);
-  return hash ? digest(original) === hash :
-    original.length === localizedSize && [localizedRuntime, agilityLocalizedRuntime].includes(digest(original));
+  return (original.length === build27079290Size || original.length === build27079290DurationSize) &&
+    localizableRuntimes.get(digest(original)) === original.length;
 }
 
 function localizeRuntime(original) {
-  if (!needsRuntimeLocalization(original)) return undefined;
-  if (original.length === build27079290Size) {
-    const localized = Buffer.from(original);
-    if (digest(localized) === build27079290Runtime) {
-      replaceRuntimeText(localized, '{0:N0} Skill XP', '{0:N0}技能经验值');
-    }
+  if (original.length !== build27079290Size && original.length !== build27079290DurationSize) return undefined;
+  const hash = digest(original);
+  if (localizableRuntimes.get(hash) !== original.length) return undefined;
+  let localized = Buffer.from(original);
+  if (hash === build27079290Runtime) {
+    replaceRuntimeText(localized, '{0:N0} Skill XP', '{0:N0}技能经验值');
     if (digest(localized) !== build27079290Localized) throw Error('runtime-patch-invalid');
-    return applyRuntimeDelta(localized, require('./vendor/game-runtime-zh-duration-27079290.json').data,
+  }
+  if (localized.length === build27079290Size) {
+    localized = applyRuntimeDelta(localized, require('./vendor/game-runtime-zh-duration-27079290.json').data,
       build27079290Localized, build27079290Duration, build27079290DurationSize);
   }
-  const previous = original.length === runtimeSize
-    ? applyRuntimeDelta(original, require('./vendor/game-runtime-zh-26886380.json').data,
-      currentRuntime, priorLocalizedRuntime, priorLocalizedSize)
-    : original;
-  const localized = original.length === localizedSize ? Buffer.from(original) :
-    applyRuntimeDelta(previous, require('./vendor/game-runtime-zh-duration-26886380.json').data,
-      priorLocalizedRuntime, localizedRuntime, localizedSize);
-  const dictionary = require('./vendor/own-game-zh.json');
-  if (digest(localized) !== agilityLocalizedRuntime) {
-    for (const source of ['[b]Waiting[/b]', '[b][color=aqua]Attempting[/color][/b]', '{0:N0} Skill XP']) {
-      replaceRuntimeText(localized, source, dictionary[source]);
-    }
-    if (digest(localized) !== agilityLocalizedRuntime) throw Error('runtime-patch-invalid');
+  if (hash !== build27079290Tracking) {
+    replaceRuntimeText(localized, 'Select Tracking Period', '选择统计时段', '\u200b');
+    if (digest(localized) !== build27079290Tracking) throw Error('runtime-patch-invalid');
   }
-  replaceRuntimeText(localized, 'Select Tracking Period', dictionary['Select Tracking Period']);
-  if (digest(localized) !== trackingLocalizedRuntime) throw Error('runtime-patch-invalid');
+  for (const [source, translated] of ranchingRuntimeTexts) {
+    replaceRuntimeText(localized, source, translated, '\u200b');
+  }
+  if (digest(localized) !== build27079290Ranching) throw Error('runtime-patch-invalid');
   return localized;
 }
 
-function replaceRuntimeText(localized, source, translated) {
+function replaceRuntimeText(localized, source, translated, padding = ' ') {
   const originalText = Buffer.from(source, 'utf16le');
   const matches = [];
   for (let offset = localized.indexOf(originalText); offset >= 0; offset = localized.indexOf(originalText, offset + originalText.length)) {
@@ -81,7 +89,7 @@ function replaceRuntimeText(localized, source, translated) {
   }
   if (!translated || translated.length > source.length || matches.length !== 1) throw Error('runtime-patch-invalid');
   const [offset] = matches;
-  Buffer.from(translated.padEnd(source.length), 'utf16le').copy(localized, offset);
+  Buffer.from(translated.padEnd(source.length, padding), 'utf16le').copy(localized, offset);
   // A CLR user string containing a non-ASCII high byte requires the special-character flag.
   localized[offset + originalText.length] = 1;
 }
@@ -89,11 +97,11 @@ function replaceRuntimeText(localized, source, translated) {
 function applyRuntimeDelta(original, encoded, fromHash, targetHash, targetSize) {
   const delta = Buffer.from(encoded, 'base64');
   function assert(valid) { if (!valid) throw new Error('runtime-patch-invalid'); }
-  assert(delta.toString('ascii', 0, 8) === 'M2ZHDP01' &&
+  assert(delta.length >= 96 && delta.toString('ascii', 0, 8) === 'M2ZHDP02' &&
     delta.readBigUInt64LE(8) === BigInt(original.length) && delta.readBigUInt64LE(16) === BigInt(targetSize) &&
     delta.toString('hex', 24, 56) === fromHash && delta.toString('hex', 56, 88) === targetHash &&
     delta.readBigUInt64LE(88) === BigInt(delta.length - 96));
-  const changes = inflateRawSync(delta.subarray(96), { maxOutputLength: 2 * targetSize });
+  const changes = brotliDecompressSync(delta.subarray(96), { maxOutputLength: 2 * targetSize });
   const target = Buffer.alloc(targetSize);
   let position = 0, written = 0;
   while (position < changes.length) {

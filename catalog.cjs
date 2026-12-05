@@ -29,7 +29,14 @@ function combatAttackPatterns(attacks, available) {
 }
 
 function makeCombatTargets(data, items, attacks) {
-  const registered = new Set((data.EntityConfig['MelvorBase:Combat']?.Areas ?? []).map(entry => localId(entry.Id)));
+  const combat = data.EntityConfig['MelvorBase:Combat'];
+  const orderedIds = entries => [...(entries ?? [])].sort((a, b) => (a.Priority ?? 0) - (b.Priority ?? 0))
+    .map(entry => localId(entry.Id));
+  const combatAreaOrder = orderedIds(combat?.Areas);
+  const registered = new Set(combatAreaOrder);
+  const categories = new Map((data.Objects.CombatAreaCategory ?? []).map(row => [row.Id, row.DisplayName]));
+  const combatAreaCategories = Object.fromEntries(orderedIds(combat?.AreaCategories).flatMap(id =>
+    categories.has(id) ? [[id, { name: categories.get(id) }]] : []));
   const passives = new Map((data.Objects.CombatPassive ?? []).map(row => [row.Id, row.Modifiers]));
   const passiveModifiers = row => (row.Passives ?? []).flatMap(id => {
     const modifiers = passives.get(localId(id));
@@ -88,7 +95,7 @@ function makeCombatTargets(data, items, attacks) {
       options: (stage.Enemies ?? []).map(({ Enemy, Weight }) => ({ enemy: enemies.get(localId(Enemy)), weight: Weight }))
     }))
   }));
-  return { combatTargets, combatDungeons };
+  return { combatTargets, combatDungeons, combatAreaOrder, combatAreaCategories };
 }
 
 function persistentModifiers(bonuses) {

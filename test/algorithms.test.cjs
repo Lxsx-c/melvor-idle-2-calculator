@@ -705,6 +705,28 @@ test('a partly bought shop upgrade stays visible when filtering to pending purch
   assert.equal(both.resources[0].spent, 7);
 });
 
+test('ready shop upgrades exclude locked and uncertain purchases before tallying their resources', () => {
+  const gate = (id, requirements, displayRequirements = []) => ({
+    id, group: 'group', target: 1, requirements, displayRequirements,
+    costs: [{ type: 'item', id: 'ore', quantity: 12 }]
+  });
+  const shop = { upgrades: [
+    gate('ready', [{ type: 'Level', skill: 'Mining', level: 10 },
+      { type: 'MasteryGuildRank', skill: 'Mining', rank: 'Miner' }]),
+    gate('overLevel', [{ type: 'Level', skill: 'Mining', level: 11 }]),
+    gate('locked', [{ type: 'ShopPurchase', id: 'previous', amount: 1 }]),
+    gate('hidden', [], [[{ type: 'QuestComplete', id: 'intro' }]]),
+    gate('uncertain', [{ type: 'MasteryGuildRank', skill: 'Smithing', rank: 'Smith' }]),
+    gate('bought', [])
+  ] };
+  const character = { ...profile, shopShowLocked: true, levels: { Mining: 10 },
+    ranks: { Mining: ['Miner'] }, purchases: { bought: 1 }, questProgress: {} };
+  const list = calculateShoppingList(shop, items, new Set(['group']), character, 'all', 'both', 'zh', undefined, true);
+  assert.deepEqual(list.purchases.map(({ upgrade }) => upgrade.id), ['ready']);
+  assert.equal(list.resources[0].total, 12);
+  assert.equal(list.resources[0].shortage, 2);
+});
+
 test('level and target XP use the same threshold', () => {
   assert.equal(levelFor(82), 1);
   assert.equal(levelFor(83), 2);

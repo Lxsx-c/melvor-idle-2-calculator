@@ -3,6 +3,24 @@ const { test } = require('node:test');
 const { translateLocale, officialLocaleEntries, translateBasePackage } = require('../game-localization.cjs');
 const dictionary = require('../vendor/own-game-zh.json');
 
+test('the grain correction supersedes the official mistranslation in both the locale and item display data', () => {
+  const po = 'msgid "Grain"\nmsgid_plural "Grain"\nmsgstr[0] "胭脂虫"\nmsgstr[1] "胭脂虫"';
+  const official = officialLocaleEntries(po);
+  const options = { Grain: official.get(JSON.stringify(['', 'Grain'])) };
+  const locale = translateLocale(po, options, '0'.repeat(32), [], official).bytes.toString();
+  assert.match(locale, /msgstr\[0\] "谷物"\nmsgstr\[1\] "谷物"/);
+  const { bytes } = translateBasePackage(Buffer.from('{"Id":"Grain","DisplayName":{"Singular":"Grain","Plural":"Grain"}}'), options);
+  assert.deepEqual(JSON.parse(bytes), { Id: 'Grain', DisplayName: { Singular: '谷物', Plural: '谷物' } });
+});
+
+test('shop modifier translations keep SmartFormat operators while localizing their output', () => {
+  const source = '{Value:0%} {Value:cond:<0?Decreased|>=0?Increased} chance';
+  const translated = '{Value:cond:<0?Decreased|>=0?Increased}获得概率{Value:0%}';
+  const data = Buffer.from(JSON.stringify({ TemplateString: source }));
+  const { bytes } = translateBasePackage(data, { [source]: translated });
+  assert.equal(JSON.parse(bytes).TemplateString, '{Value:cond:<0?降低|>=0?提高}获得概率{Value:0%}');
+});
+
 test('official translations take priority in their original context, with safe supplemental fallbacks', () => {
   const source = 'msgctxt "attack"\nmsgid "Guard"\nmsgstr "Guard"\n\n' +
     'msgid "Guard"\nmsgstr "Guard"\n\nmsgid "XP {0}"\nmsgstr "XP {0}"';

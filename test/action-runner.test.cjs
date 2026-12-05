@@ -13,6 +13,23 @@ const targets = new Map([
 ]);
 const steps = [...targets.keys()].map(key => ({ key, minutes: 10 }));
 
+test('a queue blocked by an independently opened game can resume after an explicit restart', async () => {
+  const calls = [];
+  const runner = createActionRunner({
+    async connect() { throw new Error('game-already-open'); },
+    async restart() { calls.push('restart'); },
+    async send(operation) { calls.push(operation); return operation === 'start' ? 'started' : 'completed'; }
+  }, targets, { wait: async () => {} });
+  runner.start(steps.slice(0, 1), 'Player', false);
+  await turn();
+  assert.equal(runner.status().state, 'game-already-open');
+  assert.deepEqual(calls, []);
+  runner.resume(runner.status().resumeId, undefined, true);
+  await turn();
+  assert.equal(runner.status().state, 'completed');
+  assert.deepEqual(calls, ['restart', 'start', 'inspect']);
+});
+
 test('a stopped queue can be resumed after restarting the tool and uses the current save', async () => {
   const characterId = '1'.repeat(32);
   let disk;
@@ -228,8 +245,8 @@ test('loading times out before the next start and retains the selected save fing
   assert.deepEqual(requests, [{ operation: 'start', saveHash }, { operation: 'start', saveHash }]);
 });
 
-test('remaining time comes from the game and stays visible while it is paused', async () => {
-  const replies = ['started', 'paused:550000', 'running:540000', 'completed', 'locked'];
+test('remaining and elapsed time come from the game and stay visible while it is paused', async () => {
+  const replies = ['started', 'paused:550000@50000', 'running:540000@60000', 'completed', 'locked'];
   const snapshots = [];
   const bridge = { connect: async () => {}, send: async () => replies.shift() };
   const runner = createActionRunner(bridge, targets, {
@@ -240,6 +257,7 @@ test('remaining time comes from the game and stays visible while it is paused', 
   assert.deepEqual(snapshots.map(({ state, step, remaining }) => [state, step, remaining]), [
     ['running', 1, 600000], ['paused', 1, 550000], ['running', 1, 540000]
   ]);
+  assert.deepEqual(snapshots.map(({ stepElapsed }) => stepElapsed), [0, 50000, 60000]);
   assert.equal(runner.status().state, 'locked');
   assert.equal(replies.length, 0);
 });

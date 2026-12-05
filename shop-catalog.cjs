@@ -12,15 +12,15 @@ function makeShopCatalog(data) {
   const includedGroups = new Set(groups.map(group => group.id));
   const sectionOrder = new Map(ordered(config.Subcategories).map((id, index) => [id, index]));
   const registered = new Set(ordered(config.Purchases));
-  const names = new Map(['ShopPurchase', 'Dungeon', 'SlayerMaster', 'Quest'].flatMap(type =>
-    objects[type].map(entry => [entry.Id, entry.DisplayName])
+  const names = new Map(['ShopPurchase', 'Dungeon', 'SlayerMaster', 'Quest', 'MasteryGuildRank'].flatMap(type =>
+    (objects[type] ?? []).map(entry => [entry.Id, entry.DisplayName])
   ));
   const describe = conditions => (conditions ?? []).map(({ Type, Data }) => {
-    const id = localId(Data.ShopPurchase ?? Data.Dungeon ?? Data.Master ?? Data.Quest);
+    const id = localId(Data.ShopPurchase ?? Data.Dungeon ?? Data.Master ?? Data.Quest ?? Data.Rank);
     return {
       type: localId(Type), or: !!Data.IsOr,
       skill: localId(Data.Component?.Entity), level: Data.Level,
-      id, name: names.get(id), amount: Data.Amount ?? Data.Value
+      id, name: names.get(id), amount: Data.Amount ?? Data.Value, rank: localId(Data.Rank)
     };
   });
   const upgrades = [];
@@ -48,7 +48,8 @@ function makeShopCatalog(data) {
       }
     }
 
-    const displayRequirements = [describe(categories.get(group).DisplayRequirements), describe(purchase.DisplayRequirements)];
+    const displayRequirements = [describe(categories.get(group).DisplayRequirements),
+      describe(section.DisplayRequirements), describe(purchase.DisplayRequirements)];
     const referenceReason = id === 'BankSpaceAlpha' ? '旧测试条目' : registered.has(id) ? null : '仅数据中有记录，当前未上架';
     (referenceReason ? referenceUpgrades : upgrades).push({
       id, group, section: section.DisplayName, sectionId: section.Id, name: purchase.DisplayName,

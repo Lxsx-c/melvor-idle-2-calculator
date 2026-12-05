@@ -1,0 +1,4 @@
+{
+  "Grain": "谷物",
+  "{Value:+0.##%;-#.##%} Product Quantity for Category: {LocalContext.Category.DisplayName} in {LocalContext.Component.Entity.DisplayName}": "{Value:+0.##%;-#.##%} {LocalContext.Component.Entity.DisplayName}中{LocalContext.Category.DisplayName}的产出数量"
+}

@@ -193,7 +193,7 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
                 if (goalLevel > 0) state += ":" + (goalExperience?.Level ?? 0) + ":" + goalLevel;
                 if (goalQuantity > 0 || reachWhenBelow)
                     state += ":" + (long)Math.Clamp(Math.Floor(GoalProgress), 0, int.MaxValue) + ":" + goalQuantity;
-                return state;
+                return state + "@" + elapsed;
             }
             if (outcome is "completed" or "goal-timeout" or "goal-product-unavailable") return "stopped";
             if (ownsAction?.Invoke() != true) return "action-changed";
@@ -499,7 +499,10 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
     {
         var animal = action.Animals.Values.FirstOrDefault(entry => entry.Animal.Id == id);
         if (animal is null) return "unsupported";
-        if (action.IsStarted) return "action-in-use";
+        if (action.IsStarted)
+            return ReferenceEquals(action.CurrentAnimal, animal)
+                ? Start(game, action, () => { }, () => ReferenceEquals(action.CurrentAnimal, animal))
+                : "action-in-use";
         if (!CanUse(animal.Animal, animal.Animal.Location)) return "locked";
         if (!action.CanTrackAnimal(animal) && (animal.SelectedTrap is null || action.AutoSwapToNextTrap))
         {
@@ -523,7 +526,7 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
         var recipe = entries.FirstOrDefault(entry => recipeId(entry) == id);
         if (recipe is null) return "unsupported";
         if (!unlocked(recipe)) return "locked";
-        if (!canCreate(recipe)) return "materials";
+        if (!(action.IsStarted && ReferenceEquals(current(), recipe)) && !canCreate(recipe)) return "materials";
         return Start(game, action, () => start(recipe), () => ReferenceEquals(current(), recipe));
     }
 
@@ -545,8 +548,7 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
     private string Start(GamesByMalcs.Melvor2.Game game, ActionComponent action, Action select, Func<bool> selected)
     {
         bool IsCurrent() => action.IsStarted && selected();
-        if (IsCurrent()) return "action-in-use";
-        select();
+        if (!IsCurrent()) select();
         if (!IsCurrent()) return "game-error";
         owner = game;
         active = action;

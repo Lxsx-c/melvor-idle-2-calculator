@@ -183,6 +183,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     'shop.js': ['text/javascript', 'shop.js'],
     'quests.js': ['text/javascript', 'quests.js'],
     'item-lookup.js': ['text/javascript', 'item-lookup.js'],
+    'feedback-credits.js': ['text/javascript', 'feedback-credits.js'],
     'desktop-account.js': ['text/javascript', 'desktop-account.js'],
     'game-localization.js': ['text/javascript', 'game-localization.js'],
     'ui.js': ['text/javascript', 'ui.js'],
@@ -368,6 +369,17 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       return;
     }
     const route = pathname.slice(prefix.length);
+    if (route === 'feedback-credits' && request.method === 'GET') {
+      const session = desktopAccount.cookie();
+      if (!session) return json(response, { error: 'sign-in' }, 401);
+      const upstream = await fetch(accountOrigin + '/api/feedback-credits', {
+        headers: { Cookie: session }, redirect: 'error', signal: AbortSignal.timeout(8000)
+      }).catch(() => null);
+      if ([401, 403].includes(upstream?.status)) return json(response, { error: 'forbidden' }, upstream.status);
+      const data = upstream?.ok ? await upstream.json().catch(() => null) : null;
+      if (desktopAccount.cookie() !== session) return json(response, { error: 'sign-in' }, 401);
+      return data ? json(response, data) : json(response, { error: 'unavailable' }, 503);
+    }
     if (route === 'feedback') {
       const method = request.method;
       if (!['GET', 'POST'].includes(method) || (method === 'POST' || request.headers.origin) && request.headers.origin !== 'http://' + host ||
@@ -483,7 +495,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     if (route.startsWith('action-runner/')) {
       if (!actionRunner) return json(response, { state: 'unavailable' });
       if (route === 'action-runner/status' && request.method === 'GET') {
-        return json(response, actionRunner.status());
+        return json(response, actionRunner.status(true));
       }
       if (request.method !== 'POST' || request.headers.origin !== 'http://' + host ||
           request.headers['x-calculator-action-runner'] !== '1') return json(response, { state: 'failed' }, 403);
@@ -493,7 +505,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
           else if (route === 'action-runner/resume') {
             const data = await readAccountJson(request);
             if (typeof data?.characterId !== 'string' || !/^[a-f0-9]{32}$/i.test(data.characterId)) throw new Error('character-not-found');
-            actionRunner.resume(data.resumeId, data.characterId.toLowerCase());
+            actionRunner.resume(data.resumeId, data.characterId.toLowerCase(), data.restartGame === true);
           }
           else if (route === 'action-runner/start') {
             const chunks = [];
@@ -512,7 +524,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
             if (!selected) return json(response, { state: 'character-not-found' }, 409);
             actionRunner.start(steps, selected.name, repeat, characterId, selected.saveHash);
           } else return json(response, { state: 'failed' }, 404);
-          return json(response, actionRunner.status());
+          return json(response, actionRunner.status(true));
         } catch (error) {
           const state = ['busy', 'invalid-queue', 'queue-changed', 'character-mismatch', 'character-not-found'].includes(error.message) ? error.message :
             error.name === 'AbortError' ? 'cancelled' : 'failed';

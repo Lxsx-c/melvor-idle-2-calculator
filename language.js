@@ -535,6 +535,7 @@ const english = {
   '开始队列': 'Start Queue',
   '继续队列': 'Resume Queue',
   '取消队列': 'Cancel Queue',
+  '仅取消队列，继续当前行动': 'Cancel Queue, Keep Current Action',
   '升级 {item}': 'Upgrade {item}',
   '升级 · {name}': 'Upgrade · {name}',
   '即时': 'Instant',

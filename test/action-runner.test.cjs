@@ -172,33 +172,37 @@ test('the runner waits for the selected character, then starts and stops each ac
   assert.equal(runner.status().state, 'completed');
 });
 
-test('cancelling stops only the owned action after the game confirms the stop', async () => {
-  let activeLease;
-  const commands = [];
-  const bridge = {
-    connect: async () => {},
-    send: async (operation, { lease }, signal) => {
-      signal.throwIfAborted();
-      commands.push(operation);
-      if (operation === 'start') {
-        activeLease = lease;
-        return 'started';
+for (const [options, expectedKeep] of [[undefined, undefined], [{ keepAction: true }, true]]) {
+  test(expectedKeep ? 'explicitly keeping an action releases its lease without stopping it' :
+    'cancelling stops only the owned action after the game confirms the stop', async () => {
+    let activeLease;
+    const commands = [];
+    const bridge = {
+      connect: async () => {},
+      send: async (operation, { lease, keep }, signal) => {
+        signal.throwIfAborted();
+        commands.push(operation);
+        if (operation === 'start') {
+          activeLease = lease;
+          return 'started';
+        }
+        assert.equal(operation, 'stop');
+        assert.equal(lease, activeLease);
+        assert.equal(keep, expectedKeep);
+        activeLease = null;
+        return 'stopped';
       }
-      assert.equal(operation, 'stop');
-      assert.equal(lease, activeLease);
-      activeLease = null;
-      return 'stopped';
-    }
-  };
-  const runner = createActionRunner(bridge, targets);
-  runner.start(steps, 'Player', false);
-  await turn();
-  runner.cancel();
-  await turn();
-  assert.deepEqual(commands, ['start', 'stop']);
-  assert.equal(activeLease, null);
-  assert.equal(runner.status().state, 'cancelled');
-});
+    };
+    const runner = createActionRunner(bridge, targets);
+    runner.start(steps, 'Player', false);
+    await turn();
+    runner.cancel(options);
+    await turn();
+    assert.deepEqual(commands, ['start', 'stop']);
+    assert.equal(activeLease, null);
+    assert.equal(runner.status().state, 'cancelled');
+  });
+}
 
 test('restarting drains the current queue and blocks another queue until the game reconnects', async () => {
   const calls = [];

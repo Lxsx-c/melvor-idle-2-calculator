@@ -5,6 +5,7 @@ const { makeCatalog } = require('./catalog.cjs');
 const { makeShopCatalog } = require('./shop-catalog.cjs');
 const bundledChineseNames = require('./vendor/game-names-zh.json');
 const ownChineseNames = require('./vendor/own-game-zh.json');
+const corrections = require('./vendor/game-zh-corrections.json');
 
 function originalPackage(game, build) {
   const backups = path.join(game, 'Melvor2_简体中文', 'backups');
@@ -45,7 +46,7 @@ function readChineseNames(executable, locale = 'zh_CN') {
       }
     }
     const { msgid, msgctxt } = fields;
-    const name = fields.msgstr || fields['msgstr[0]'];
+    const name = Object.hasOwn(corrections, msgid) ? corrections[msgid] : fields.msgstr || fields['msgstr[0]'];
     if (!msgid || !hasChinese(name)) continue;
     const priority = (entry.includes('Data/Packages/MelvorBase.json') ? 3 : 0) +
       (!msgctxt ? 2 : msgctxt === 'PluralName' ? 1 : 0);
@@ -93,7 +94,7 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
     const ownName = name => Object.hasOwn(ownChineseNames, name) ? ownChineseNames[name] : undefined;
     const translatedName = name => chineseNames?.get(name)?.name ?? ownName(name) ??
       (Object.hasOwn(bundledChineseNames, name) ? bundledChineseNames[name] : undefined);
-    const preferred = chineseNames?.get(original)?.name ?? ownName(original);
+    const preferred = corrections[original] ?? chineseNames?.get(original)?.name ?? ownName(original);
     if (preferred) return preferred;
     if (!original?.includes(' · ')) return hasChinese(alternateName) ? alternateName : translatedName(original);
     const parts = original.split(' · ');
@@ -137,8 +138,8 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
   for (const dungeon of catalog.combatDungeons ?? []) {
     dungeon.names = label(dungeon.name, otherDungeons.get(dungeon.id), dungeon.id.slice('Dungeon:'.length));
   }
-  for (const key of ['combatSlots', 'combatSpells', 'statisticSubjects']) {
-    for (const [id, record] of Object.entries(catalog[key])) {
+  for (const key of ['combatSlots', 'combatSpells', 'statisticSubjects', 'combatAreaCategories']) {
+    for (const [id, record] of Object.entries(catalog[key] ?? {})) {
       record.names = label(record.name, alternatives.catalog?.[key]?.[id]?.name, id);
     }
   }
@@ -157,7 +158,7 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
   const otherUpgrades = new Map([
     ...(alternatives.shop?.upgrades ?? []), ...(alternatives.shop?.referenceUpgrades ?? [])
   ].map(upgrade => [upgrade.id, upgrade]));
-  const alternateNames = new Map(['ShopPurchase', 'Dungeon', 'SlayerMaster', 'Quest'].flatMap(type =>
+  const alternateNames = new Map(['ShopPurchase', 'Dungeon', 'SlayerMaster', 'Quest', 'MasteryGuildRank'].flatMap(type =>
     (alternate?.Objects?.[type] ?? []).map(entry => [entry.Id, entry.DisplayName])
   ));
   for (const upgrade of [...shop.upgrades, ...shop.referenceUpgrades]) {

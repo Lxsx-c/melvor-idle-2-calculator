@@ -27,10 +27,91 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: radial-gradient(ellipse at 10% 0%, var(--page-glow) 0%, transparent 46%),
-              radial-gradient(ellipse at right top, var(--page-edge) 0%, transparent 40%);
-  background-attachment: fixed;
+  isolation: isolate;
 }
+.page-backdrop {
+  --facet-color: var(--aqua);
+  --facet-cool: color-mix(in srgb, var(--aqua) 23%, #79c9c4);
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 15% 3%, color-mix(in srgb, var(--page-glow) 78%, var(--page)), transparent 64%),
+    radial-gradient(ellipse at 88% 86%, var(--page-edge), transparent 65%),
+    var(--page);
+  pointer-events: none;
+}
+.page-backdrop::before, .page-backdrop::after {
+  content: "";
+  position: absolute;
+}
+.page-backdrop::before {
+  inset: 0 35% 10% 0;
+  background: linear-gradient(152deg, color-mix(in srgb, var(--facet-color) 9%, transparent),
+    color-mix(in srgb, var(--facet-color) 3%, transparent) 66%, transparent);
+  clip-path: polygon(0 0, 49% 0, 86% 27%, 33% 49%, 0 91%);
+}
+.page-backdrop::after {
+  inset: 24% 0 0 45%;
+  background: linear-gradient(149deg, transparent 5%, color-mix(in srgb, var(--facet-cool) 5%, transparent) 49%,
+    color-mix(in srgb, var(--facet-cool) 7%, transparent));
+  clip-path: polygon(100% 0, 100% 100%, 13% 100%, 54% 57%, 70% 24%);
+}
+.background-marks {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  overflow: hidden;
+}
+.background-marks > span {
+  --mark-tint: var(--facet-color);
+  --mark-fill: color-mix(in srgb, var(--mark-tint) 19%, transparent);
+  position: absolute;
+  left: var(--mark-x);
+  top: var(--mark-y);
+  width: var(--mark-size);
+  aspect-ratio: 1;
+  background: var(--mark-fill);
+  rotate: var(--mark-angle, 0deg);
+}
+.background-marks > .mark-cool { --mark-tint: var(--facet-cool); }
+.background-marks > .mark-soft { filter: blur(2px); opacity: .76; }
+.background-marks > .mark-dot { border-radius: 50%; }
+.background-marks > .mark-triangle { clip-path: polygon(50% 2%, 97% 94%, 3% 94%); }
+.background-marks > .mark-dash { aspect-ratio: 4.5; border-radius: 1rem; }
+.background-marks > :is(.mark-diamond, .mark-ring) {
+  border: 1.5px solid color-mix(in srgb, var(--mark-tint) 26%, transparent);
+  border-radius: 3px;
+  background: transparent;
+}
+.background-marks > .mark-ring { border-radius: 50%; }
+.background-marks > .mark-chevron {
+  clip-path: polygon(16% 5%, 93% 43%, 93% 57%, 16% 95%, 16% 74%, 65% 50%, 16% 25%);
+}
+.background-marks > :nth-child(1) { --mark-x: 5%; --mark-y: 16%; --mark-size: 26px; }
+.background-marks > :nth-child(2) { --mark-x: 12%; --mark-y: 10%; --mark-size: 24px; --mark-angle: -34deg; }
+.background-marks > :nth-child(3) { --mark-x: 2.8%; --mark-y: 48%; --mark-size: 39px; --mark-angle: 45deg; }
+.background-marks > :nth-child(4) { --mark-x: 15%; --mark-y: 39%; --mark-size: 10px; }
+.background-marks > :nth-child(5) { --mark-x: 18%; --mark-y: 77%; --mark-size: 17px; --mark-angle: 39deg; }
+.background-marks > :nth-child(6) { --mark-x: 6.5%; --mark-y: 82%; --mark-size: 30px; --mark-angle: 27deg; }
+.background-marks > :nth-child(7) { --mark-x: 11%; --mark-y: 66%; --mark-size: 12px; }
+.background-marks > :nth-child(8) { --mark-x: 88%; --mark-y: 19%; --mark-size: 30px; --mark-angle: -42deg; }
+.background-marks > :nth-child(9) { --mark-x: 94%; --mark-y: 11%; --mark-size: 18px; --mark-angle: -55deg; }
+.background-marks > :nth-child(10) { --mark-x: 96%; --mark-y: 32%; --mark-size: 9px; }
+.background-marks > :nth-child(11) { --mark-x: 91%; --mark-y: 51%; --mark-size: 43px; --mark-angle: 25deg; }
+.background-marks > :nth-child(12) { --mark-x: 95%; --mark-y: 71%; --mark-size: 25px; }
+.background-marks > :nth-child(13) { --mark-x: 84%; --mark-y: 83%; --mark-size: 22px; --mark-angle: -31deg; }
+.background-marks > :nth-child(14) { --mark-x: 89%; --mark-y: 92%; --mark-size: 10px; }
+.background-marks > :nth-child(15) { --mark-x: 64%; --mark-y: 72%; --mark-size: 13px; --mark-angle: 33deg; }
+.background-marks > :nth-child(16) { --mark-x: 38%; --mark-y: 89%; --mark-size: 15px; --mark-angle: 39deg; }
+.background-marks > :nth-child(17) { --mark-x: 8%; --mark-y: 36%; --mark-size: 19px; --mark-angle: -67deg; }
+.background-marks > :nth-child(18) { --mark-x: 14%; --mark-y: 91%; --mark-size: 17px; }
+.background-marks > :nth-child(19) { --mark-x: 56%; --mark-y: 88%; --mark-size: 23px; }
+.background-marks > :nth-child(20) { --mark-x: 28%; --mark-y: 72%; --mark-size: 27px; --mark-angle: -38deg; }
+.background-marks > :nth-child(21) { --mark-x: 80%; --mark-y: 54%; --mark-size: 24px; --mark-angle: -32deg; }
+.background-marks > :nth-child(22) { --mark-x: 82%; --mark-y: 68%; --mark-size: 22px; --mark-angle: 41deg; }
+.background-marks > :nth-child(23) { --mark-x: 89%; --mark-y: 76%; --mark-size: 12px; }
+.background-marks > :nth-child(24) { --mark-x: 69%; --mark-y: 94%; --mark-size: 14px; }
 h1, h2, p { margin: 0; }
 h1 { font-size: clamp(27px, 4vw, 36px); line-height: 1.25; margin: 0 0 17px; }
 h2 { font-size: 17px; margin-bottom: 12px; }
@@ -70,6 +151,37 @@ h2 { font-size: 17px; margin-bottom: 12px; }
 }
 .page-nav a:hover { background: var(--surface); }
 .page-nav a[aria-current=page] { color: var(--accent-text); border-color: var(--accent-line); background: var(--aqua-tint); font-weight: 700; }
+.credits-nav-icon { flex: 0 0 20px; text-align: center; font-size: 19px; line-height: 1; }
+.panel.credits-hero {
+  margin-top: 0;
+  padding: clamp(1.6rem, 5vw, 3.75rem) 1rem;
+  text-align: center;
+}
+.credits-hero h1 { margin-bottom: .55rem; }
+.credits-section { padding: clamp(1rem, 3vw, 1.6rem); }
+.credits-list {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: .65rem; list-style: none; margin: 0; padding: 0;
+}
+.credits-card {
+  display: flex; align-items: flex-start; gap: .75rem; padding: .8rem;
+  border-radius: .75rem; border: 1px solid var(--line); background: var(--surface); overflow-wrap: anywhere;
+}
+.credits-card > div { min-width: 0; }
+.credits-entry { margin-top: .25rem; }
+.credits-entry + .credits-entry { margin-top: .5rem; padding-top: .45rem; border-top: 1px solid var(--line); }
+.credits-entry > small { display: block; margin-top: .18rem; font-size: .76rem; }
+.feedback-admin { width: min(54rem, calc(100% - 2rem)); margin: 1.4rem auto 3rem; }
+.feedback-admin .category-actions { margin-top: 1rem; }
+.admin-feedback-message { margin-block: .65rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+#creditEditor form { display: grid; gap: .75rem; margin: 0; }
+#creditEditor input { margin: 0; }
+#creditEditor textarea { width: 100%; resize: vertical; padding: .55rem .7rem;
+  border: 1px solid var(--control-line); border-radius: 9px; background: var(--field); color: inherit; font: inherit; }
+.credits-initial {
+  display: grid; flex: 0 0 2.1rem; place-items: center; height: 2.1rem; border-radius: 50%;
+  background: var(--aqua-tint); color: var(--accent-text); font-weight: 700;
+}
 .save-controls { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
 .save-controls select { width: 100%; }
 .update-progress { width: 100%; height: .55rem; accent-color: var(--aqua); }
@@ -293,6 +405,7 @@ select option, select optgroup { background-color: var(--panel); }
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+.statistics-totals dd { max-width: none; white-space: nowrap; }
 .statistics-breakdowns { align-items: start; }
 .statistics-metric {
   border: 1px solid var(--line);
@@ -409,8 +522,11 @@ details[open] > summary.shop-purchase-summary::before { content: '▾'; }
 }
 #xpBest .xp-card {
   grid-template-rows: auto 1fr auto;
-  padding: .55rem .65rem;
+  padding: .65rem .7rem;
 }
+#xpBest .xp-card-action { line-height: 1.35; }
+#xpBest .xp-rate { padding-top: .2rem; }
+#xpBest .xp-card-heading { flex-wrap: wrap; row-gap: 0; }
 #xpBest .xp-rate { font-weight: 650; }
 .xp-card { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(1.3rem, auto) minmax(1.2rem, auto) minmax(1.1rem, auto); align-content: start; gap: .2rem; min-width: 0; text-align: start; padding: .6rem .75rem; }
 .xp-card-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; }
@@ -532,6 +648,10 @@ td .xp-progress { min-width: 10rem; }
 #xpRows td:last-child { min-width: 17rem; white-space: normal; }
 
 @media (max-width: 780px) {
+  .page-backdrop::before { inset-inline-end: 9%; }
+  .page-backdrop::after { inset-inline-start: 17%; }
+  .background-marks > :nth-child(even) { display: none; }
+  .background-marks > span { width: min(var(--mark-size), 6vw); }
   .top-bar, .workspace { width: calc(100% - 24px); }
   .workspace { display: block; padding-top: 12px; }
   .side-panel { position: static; display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 17px; }
@@ -540,6 +660,7 @@ td .xp-progress { min-width: 10rem; }
   .save-controls label { min-width: 0; }
   .category-actions { margin-left: 0; }
   .panel { padding: 13px; }
+  .panel.credits-hero { padding: 1.6rem .85rem; }
   .shop-overview { gap: 8px; }
   .shop-overview > div { padding: 8px 10px; }
 }
@@ -770,7 +891,10 @@ td .xp-progress { min-width: 10rem; }
 .quest-queue-actions { margin-block: .45rem; align-items: center; }
 .quest-queue-actions select { max-width: 100%; }
 .queue-current { background: var(--surface); }
-#queueProgress { display: block; width: 100%; height: .65rem; accent-color: var(--aqua); }
+#queueProgress, #queueRoundProgress { display: block; width: 100%; height: .65rem; accent-color: var(--aqua); }
+#queueRoundTiming { margin-block-start: .75rem; }
+#queueRoundTimingText { margin: 0 0 .35rem; }
+.queue-eta del { margin-inline-end: .4em; }
 #gameLocalization:disabled, #gameLocalizationInstall:disabled {
   opacity: .48;
   cursor: default;

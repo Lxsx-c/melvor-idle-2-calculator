@@ -855,26 +855,33 @@ async function init() {
   preferences = await get('preferences').catch(() => ({}));
   uiLanguage = requestedLanguage ?? supportedLanguage(preferences.language) ?? uiLanguage;
   experienceSection = preferences.fields?.xpSection === 'combat' ? 'combat' : 'skills';
-  if (!location.hash && ['#combat', '#shop', '#quests', '#experience', '#ranking-page', '#production', '#statistics', '#action-queue', '#item-lookup'].includes(preferences.page)) {
+  if (!location.hash && ['#combat', '#shop', '#quests', '#experience', '#ranking-page', '#production', '#statistics', '#action-queue', '#item-lookup', '#feedback-credits'].includes(preferences.page)) {
     history.replaceState(null, '', preferences.page);
   }
   initTheme();
   function showPage() {
-    const page = { '#shop': 'shop', '#quests': 'quests', '#experience': 'xp', '#combat': 'combat', '#production': 'production',
-      '#statistics': 'statistics', '#action-queue': 'queue', '#item-lookup': 'itemLookup' }[location.hash.split('/')[0]] ?? 'rank';
+    const requested = { '#shop': 'shop', '#quests': 'quests', '#experience': 'xp', '#combat': 'combat', '#production': 'production',
+      '#statistics': 'statistics', '#action-queue': 'queue', '#item-lookup': 'itemLookup',
+      '#feedback-credits': 'feedbackCredits' }[location.hash.split('/')[0]] ?? 'rank';
+    const page = requested === 'feedbackCredits' && !feedbackCredits ? 'rank' : requested;
     showExperienceSection();
-    for (const key of ['rank', 'xp', 'shop', 'combat', 'quests', 'production', 'statistics', 'queue', 'itemLookup']) {
+    for (const key of ['rank', 'xp', 'shop', 'combat', 'quests', 'production', 'statistics', 'queue', 'itemLookup', 'feedbackCredits']) {
       byId(key + 'Page').hidden = key !== page;
       const link = byId(key + 'Link');
       if (key === page) {
         link.setAttribute('aria-current', 'page');
         byId('activePage').textContent = t({ rank: '挂机收益', xp: '经验收益', shop: '商店升级', combat: '战斗收益',
-          quests: '任务材料', production: '连锁产线', statistics: '数据统计', queue: '行动列队', itemLookup: '物品检索' }[page]);
+          quests: '任务材料', production: '连锁产线', statistics: '数据统计', queue: '行动列队', itemLookup: '物品检索',
+          feedbackCredits: '反馈鸣谢' }[page]);
       } else link.removeAttribute('aria-current');
     }
     if (page === 'xp' && experienceSection === 'combat') updateCombatTraining();
     if (page === 'xp' && experienceSection === 'skills') renderExperience();
     if (page === 'itemLookup') syncItemLookupHash();
+    if (page === 'feedbackCredits') {
+      renderFeedbackCredits();
+      refreshFeedbackCredits();
+    }
     if (page === 'rank' && profile && productionView) calculate(true);
     if (page === 'combat') scheduleCombatRecommendation();
   }
@@ -969,6 +976,8 @@ async function init() {
     void renderStatistics();
     queuePreferences();
   });
+  window.addEventListener('feedback-credits-access', showPage);
+  void refreshFeedbackCredits(true);
   for (const event of ['input', 'change', 'toggle']) document.addEventListener(event, queuePreferences, true);
   window.addEventListener('pagehide', savePreferences);
   localizeControls();

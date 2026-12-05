@@ -485,6 +485,40 @@ function renderCombatXpOverview(character, selected, owned, craft, prepared) {
   }));
 }
 
+function combatLocationVisible(area) {
+  return area.category !== 'Quests' || byId('combatIncludeQuestLocations').checked;
+}
+
+function combatLocationMatches(area, filter) {
+  return combatLocationVisible(area) && (!filter || area.id === filter);
+}
+
+function renderCombatLocationOptions() {
+  const input = byId('combatLocationFilter');
+  const selected = input.value;
+  const choices = combatView.locations.filter(combatLocationVisible);
+  input.replaceChildren(new Option(t('全部地点'), ''), ...choices.map(area => {
+    const category = gameName(catalog.combatAreaCategories?.[area.category]);
+    const name = gameName(area);
+    return new Option(category ? t('{category} · {name}', { category, name }) : name, area.id);
+  }));
+  if (choices.some(area => area.id === selected)) input.value = selected;
+}
+
+function filterCombatTargets(preferred = byId('combatTarget').value) {
+  const filter = byId('combatLocationFilter').value;
+  const target = byId('combatTarget');
+  const enemies = combatView.targets.filter(enemy => enemy.areas.some(area => combatLocationMatches(area, filter)));
+  const dungeons = combatView.dungeons.filter(dungeon => combatLocationMatches(dungeon, filter));
+  const choices = [...enemies, ...dungeons];
+  target.replaceChildren(new Option(t('推荐金币收益最高的目标'), recommendedCombatTarget),
+    ...choices.map(enemy => new Option(enemy.id.startsWith('Dungeon:')
+      ? t('副本 · {name}', { name: gameName(enemy) }) : gameName(enemy), enemy.id)));
+  target.value = choices.some(enemy => enemy.id === preferred) ? preferred : choices[0]?.id ?? '';
+  combatView.locationFilter = filter;
+  combatView.includesQuests = byId('combatIncludeQuestLocations').checked;
+}
+
 function initCombat(catalog) {
   const targets = catalog.combatTargets ?? [];
   const model = catalog.combatModel;
@@ -496,18 +530,27 @@ function initCombat(catalog) {
     model, supplyRules: { ...catalog.combatSupplies, ...currencyRules }, suppressed: new Set(),
     kept: new Set(), supplies: [], samples: new Map(), character: null };
   initCombatTraining();
+  const locations = new Map([...targets.flatMap(enemy => enemy.areas.map(area => [area.id, area])),
+    ...dungeons.map(dungeon => [dungeon.id, dungeon])]);
+  const areaOrder = new Map((catalog.combatAreaOrder ?? []).map((id, i) => [id, i]));
+  const categoryOrder = new Map(Object.keys(catalog.combatAreaCategories ?? {}).map((id, i) => [id, i]));
+  combatView.locations = [...locations.values()].sort((a, b) =>
+    (categoryOrder.get(a.category) ?? Infinity) - (categoryOrder.get(b.category) ?? Infinity) ||
+    (areaOrder.get(a.id.replace(/^Dungeon:/, '')) ?? Infinity) - (areaOrder.get(b.id.replace(/^Dungeon:/, '')) ?? Infinity));
+  byId('combatIncludeQuestLocations').checked = preferences.fields?.combatIncludeQuestLocations === true;
+  renderCombatLocationOptions();
   const target = byId('combatTarget');
-  target.replaceChildren(new Option('', recommendedCombatTarget),
-    ...targets.map(enemy => new Option('', enemy.id)), ...dungeons.map(dungeon => new Option('', dungeon.id)));
-  target.value = targets[0]?.id ?? dungeons[0]?.id ?? '';
-  byId('combatOptions').hidden = !targets.length;
-  byId('combatUnavailable').hidden = !!targets.length;
+  filterCombatTargets();
+  byId('combatOptions').hidden = !targets.length && !dungeons.length;
+  byId('combatUnavailable').hidden = !byId('combatOptions').hidden;
   const form = byId('combatOptions');
   form.addEventListener('submit', event => event.preventDefault());
   const renderChangedOptions = event => {
+    if (['combatLocationFilter', 'combatIncludeQuestLocations'].includes(event.target.id)) combatView.applyRecommendation = false;
     if (event.target === target && target.value === recommendedCombatTarget) {
       if (event.type === 'change') {
-        target.value = combatView.lastTarget ?? targets[0]?.id ?? dungeons[0]?.id ?? '';
+        const previous = [...target.options].find(option => option.value === combatView.lastTarget);
+        target.value = previous?.value ?? target.options[1]?.value ?? '';
         void recommendCombatTarget(true);
       }
       return;
@@ -544,6 +587,7 @@ function initCombat(catalog) {
 function localizeCombat() {
   if (!combatView) return;
   byId('combatRecommendation').textContent = '';
+  renderCombatLocationOptions();
   const targets = new Map([...combatView.targets, ...combatView.dungeons].map(enemy => [enemy.id, enemy]));
   for (const option of byId('combatTarget').options) {
     const name = gameName(targets.get(option.value));
@@ -909,6 +953,8 @@ async function recommendCombatTarget(apply = false) {
   const output = byId('combatRecommendation');
   const targetChoice = byId('combatTarget');
   const choice = targetChoice.options[0];
+  const filterInput = byId('combatLocationFilter');
+  const filter = filterInput.value;
   if (apply) combatView.applyRecommendation = true;
   if (combatView.recommending) return;
   const hoursInput = byId('combatHours');
@@ -922,7 +968,8 @@ async function recommendCombatTarget(apply = false) {
   const options = { hours: hoursInput.valueAsNumber, cap: capInput.valueAsNumber,
     collect: byId('combatCollect').checked, sell: byId('combatSell').checked,
     keep: new Set([...kept, ...(character.keep ?? [])]) };
-  const inputs = () => JSON.stringify([hoursInput.value, capInput.value, byId('combatCollect').checked, byId('combatSell').checked,
+  const inputs = () => JSON.stringify([filterInput.value, byId('combatIncludeQuestLocations').checked,
+    hoursInput.value, capInput.value, byId('combatCollect').checked, byId('combatSell').checked,
     [...kept],
     combatView.supplies.map(row => [row.item.value, row.use.value, row.stock.value])]);
   const startInputs = inputs();
@@ -934,6 +981,7 @@ async function recommendCombatTarget(apply = false) {
   let nextYield = performance.now();
   try {
     for (const target of targets) for (const area of target.areas) {
+      if (!combatLocationMatches(area, filter)) continue;
       if (performance.now() >= nextYield) {
         await new Promise(resolve => setTimeout(resolve, 0));
         if (inputs() !== startInputs || character !== combatView.character) {
@@ -954,7 +1002,7 @@ async function recommendCombatTarget(apply = false) {
       if (!estimate.kills || estimate.unknown || estimate.phases.some(phase => phase.lethalHit)) continue;
       if (!best || estimate.net > best.net) best = { target, area, net: estimate.net };
     }
-    for (const dungeon of combatView.dungeons) {
+    for (const dungeon of combatView.dungeons.filter(dungeon => combatLocationMatches(dungeon, filter))) {
       await new Promise(resolve => setTimeout(resolve, 0));
       if (inputs() !== startInputs || character !== combatView.character) {
         scheduleCombatRecommendation();
@@ -991,6 +1039,9 @@ async function recommendCombatTarget(apply = false) {
 
 function renderCombat() {
   if (!combatView) return;
+  if (byId('combatIncludeQuestLocations').checked !== combatView.includesQuests) renderCombatLocationOptions();
+  const filter = byId('combatLocationFilter').value;
+  if (filter !== combatView.locationFilter || byId('combatIncludeQuestLocations').checked !== combatView.includesQuests) filterCombatTargets();
   const targetId = byId('combatTarget').value;
   if (targetId && targetId !== recommendedCombatTarget) combatView.lastTarget = targetId;
   const dungeon = combatView.dungeons.find(row => row.id === targetId);
@@ -1000,11 +1051,12 @@ function renderCombat() {
   const target = targets.find(enemy => enemy.id === targetId);
   const areaChoice = byId('combatAreaChoice');
   const previousArea = areaChoice.value || preferences.fields?.combatAreaChoice;
-  areaChoice.replaceChildren(...(target?.areas ?? []).map(area => new Option(gameName(area), area.id)));
-  const area = target?.areas.find(row => row.id === previousArea) ?? target?.areas[0];
+  const areas = (target?.areas ?? []).filter(area => combatLocationMatches(area, filter));
+  areaChoice.replaceChildren(...areas.map(area => new Option(gameName(area), area.id)));
+  const area = areas.find(row => row.id === previousArea) ?? areas[0];
   if (area) areaChoice.value = area.id;
-  byId('combatAreaField').hidden = (target?.areas.length ?? 0) < 2;
-  byId('combatArea').textContent = (target?.areas.length ?? 0) === 1 ? gameName(area) : '';
+  byId('combatAreaField').hidden = areas.length < 2;
+  byId('combatArea').textContent = !filter && areas.length === 1 ? gameName(area) : '';
   const attributes = combatView.model && combatAttributes(combatView.model, character, target, area,
     combatView.spells, combatView.supplyRules);
   const availableAt = location => !character?.characterId || trainingRequirementsMet(

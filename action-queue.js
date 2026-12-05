@@ -346,6 +346,76 @@ function syncQueueGoalFields(prefix, selectedTarget, locked = false) {
   field('MinutesLabel').textContent = t(goal === 'time' ? '挂机时长（分钟）' : '最长等待（分钟，0 为不限时）');
 }
 
+function queueUpgradeState(character) {
+  const keys = ['purchases', 'equipped', 'astrologyNodes', 'unlockedPets', 'ranks'];
+  return Object.fromEntries(keys.map(key => [key, character?.[key]]));
+}
+
+function queuePlanKey(steps) {
+  return JSON.stringify(steps.map(({ key, minutes, goal, loadout }) => [
+    key, minutes, goal ? [goal.type, goal.value, goal.item] : null,
+    (loadout ?? []).map(({ slot, item }) => [slot, item])
+  ]));
+}
+
+function queueLimitedTiming(steps, estimates, currentStep = 0, elapsed = 0) {
+  let total = 0, remaining = 0, count = 0, unknown = false;
+  for (const [index, step] of steps.entries()) {
+    if (!step.goal && !(step.minutes > 0)) continue;
+    const limit = step.minutes > 0 ? step.minutes * 60 : Infinity;
+    const duration = Number.isFinite(estimates[index]) ? Math.min(estimates[index], limit) : limit;
+    if (!Number.isFinite(duration)) { unknown = true; continue; }
+    count++;
+    total += duration;
+    if (index >= currentStep) remaining += Math.max(0, duration - (index === currentStep ? elapsed : 0));
+  }
+  return { total, remaining, count, unknown };
+}
+
+function renderQueueRoundTiming(steps, matchesDisplayedRows) {
+  const run = actionQueue.status;
+  const active = queueBusy() && Number.isInteger(run.step) && run.step > 0 && run.step <= steps.length;
+  const container = byId('queueRoundTiming');
+  container.hidden = !active;
+  if (!active) { actionQueue.roundForecast = undefined; return; }
+  const key = (run.round ?? 1) + ':' + queuePlanKey(steps);
+  const upgrades = queueUpgradeState(profile);
+  const upgradeKey = JSON.stringify(upgrades);
+  let plan = actionQueue.roundForecast;
+  if (plan?.key !== key) {
+    const initialProfile = actionQueue.forecastProfile?.characterId === profile?.characterId ? actionQueue.forecastProfile : profile;
+    const forecast = matchesDisplayedRows ? actionQueue.forecast : queueForecast(steps, initialProfile, catalog, actionQueue.targets);
+    plan = actionQueue.roundForecast = { key, profile: initialProfile, upgradeKey: JSON.stringify(queueUpgradeState(initialProfile)),
+      estimates: forecast.map(estimate => estimate.reason ? undefined : estimate.seconds), previous: [],
+      full: forecast.map(estimate => estimate.reason ? undefined : estimate.seconds) };
+  }
+  const stepElapsed = (run.stepElapsed ?? 0) / 1000;
+  const index = run.step - 1;
+  if (plan.upgradeKey !== upgradeKey && plan.profile?.characterId === profile?.characterId) {
+    const updated = queueForecast(steps, { ...plan.profile, ...upgrades }, catalog, actionQueue.targets);
+    for (let i = index; i < steps.length; i++) {
+      const next = updated[i].reason ? undefined : updated[i].seconds;
+      const previous = plan.full[i];
+      if (next === previous || (Number.isFinite(next) && Number.isFinite(previous) && Math.abs(next - previous) < 1)) continue;
+      if (!Object.hasOwn(plan.previous, i)) plan.previous[i] = plan.estimates[i] ?? null;
+      plan.estimates[i] = i === index && Number.isFinite(next) && previous > 0
+        ? stepElapsed + Math.max(0, plan.estimates[i] - stepElapsed) * next / previous : next;
+      plan.full[i] = next;
+    }
+    plan.upgradeKey = upgradeKey;
+  }
+  const { total, remaining, count, unknown } = queueLimitedTiming(steps, plan.estimates, index, stepElapsed);
+  const bar = byId('queueRoundProgress');
+  bar.setAttribute('aria-label', t('有时限步骤进度'));
+  bar.hidden = !count && !unknown;
+  if (count) bar.value = total ? Math.max(0, 1 - remaining / total) : 1;
+  else bar.removeAttribute('value');
+  const timing = count ? t('本轮有时限总时长 {total} · 剩余 {remaining}', {
+    total: formatXpDuration(total / 3600), remaining: formatXpDuration(remaining / 3600)
+  }) : t(unknown ? '有时限步骤的耗时暂无法估算' : '本轮没有有时限的步骤');
+  byId('queueRoundTimingText').textContent = [timing, count && unknown ? t('部分步骤耗时未定') : ''].filter(Boolean).join(' · ');
+}
+
 function updateQueueTotal() {
   const steps = actionQueue.steps;
   const valid = steps.length && steps.every(validQueueStep);
@@ -379,6 +449,10 @@ function updateQueueTotal() {
     actionQueue.forecast = queueForecast(steps, profile, catalog, actionQueue.targets);
   }
   const forecast = actionQueue.forecast;
+  const runSteps = actionQueue.status.plan ?? steps;
+  const matchesRun = runSteps === steps || queuePlanKey(runSteps) === queuePlanKey(steps);
+  renderQueueRoundTiming(runSteps, matchesRun);
+  const round = matchesRun && actionQueue.roundForecast;
   const warnings = forecast.flatMap((estimate, index) => estimate.blocked ? [create('li', t('第 {step} 步：{detail}', {
     step: index + 1,
     detail: [t(estimate.reason), estimate.detail, ...(estimate.missing ?? []).map(input => {
@@ -393,15 +467,27 @@ function updateQueueTotal() {
     forecast.some(estimate => estimate.reason || estimate.uncertain) ? '部分步骤暂无法确认，请检查游戏内条件。' :
       '按当前存档，未发现会中断的步骤。');
   for (const row of byId('queueSteps').rows) {
-    const estimate = forecast[row.dataset.queueIndex];
-    const duration = Number.isFinite(estimate?.seconds) ? formatXpDuration(estimate.seconds / 3600) : '';
-    row.querySelector('.queue-eta').textContent = [duration, estimate?.reason && t(estimate.reason)].filter(Boolean).join(' · ');
+    const index = Number(row.dataset.queueIndex);
+    const estimate = forecast[index];
+    const seconds = round?.estimates[index] ?? estimate?.seconds;
+    const duration = Number.isFinite(seconds) ? formatXpDuration(seconds / 3600) : '';
+    const cell = row.querySelector('.queue-eta');
+    if (round && round.previous[index] !== undefined) {
+      const old = round.previous[index] === null ? t('暂无法估算') : formatXpDuration(round.previous[index] / 3600);
+      const next = round.estimates[index];
+      const label = Number.isFinite(next) ? formatXpDuration(next / 3600) : t('暂无法估算');
+      if (cell.textContent !== old + label) cell.replaceChildren(create('del', old), create('span', label));
+    } else {
+      const text = [duration, estimate?.reason && t(estimate.reason)].filter(Boolean).join(' · ');
+      if (cell.textContent !== text) cell.textContent = text;
+    }
   }
   if (valid) {
-    const seconds = forecast.reduce((sum, estimate) => sum + (estimate.seconds ?? 0), 0);
-    const incomplete = forecast.some(estimate => estimate.reason);
-    byId('queueTotal').textContent = t(incomplete ? seconds > 0 ? '已估算时长 {duration}，列队总时长未定' :
-      '列队总时长未定' : '每轮预计总时长 {duration}', { duration: formatXpDuration(seconds / 3600) });
+    const estimates = round ? round.estimates : forecast.map(estimate => estimate.reason ? undefined : estimate.seconds);
+    const { total, count, unknown } = queueLimitedTiming(steps, estimates);
+    const timing = count ? t('每轮有时限总时长 {duration}', { duration: formatXpDuration(total / 3600) }) :
+      t(unknown ? '有时限步骤的耗时暂无法估算' : '本轮没有有时限的步骤');
+    byId('queueTotal').textContent = [timing, count && unknown ? t('部分步骤耗时未定') : ''].filter(Boolean).join(' · ');
   }
 }
 
@@ -436,7 +522,7 @@ function queueRunMessage({ state, step, remaining, current, target, goalType, es
     'save-copy-mismatch': '游戏载入的存档与手动选择的文件不一致。请导入选中的文件后重试。',
     'cloud-save-newer': '游戏有更新的云存档。请先在游戏中载入最新存档，再让工具重新读取。',
     'character-mismatch': '游戏中打开的角色与工具所选角色不同。',
-    'game-already-open': '请先关闭已打开的游戏，再由工具启动并连接。',
+    'game-already-open': '游戏已单独打开。可重启游戏并继续队列。',
     'bridge-unavailable': '游戏连接未响应。请检查游戏是否已启动。',
     'bridge-build': '游戏运行文件与行动列队组件不兼容，队列未启动。',
     'bridge-package': '计算器的行动列队组件校验失败。请重新下载计算器。',
@@ -487,8 +573,10 @@ function showQueueRun() {
   byId('queueCancel').disabled = queueCommandPending || ['cancelling', 'restarting'].includes(actionQueue.status.state);
   const status = actionQueue.status;
   const wrongCharacter = status.resumeCharacterId && status.resumeCharacterId !== profile?.characterId;
+  byId('queueResume').textContent = t(status.state === 'game-already-open' ? '重启游戏并继续队列' : '继续上一轮挂机');
   byId('queueResume').disabled = !status.resumeId || Boolean(wrongCharacter) || queueBusy() || queueStatusStale || queueCommandPending;
   byId('queueResume').title = t(wrongCharacter ? '请选择上一轮挂机使用的角色' :
+    status.state === 'game-already-open' ? '重启游戏并继续队列' :
     status.resumeId ? '从上次中断的步骤继续' : '暂无可继续的挂机记录');
   const message = queueStatusStale ? t('暂时无法读取挂机状态，正在重试。') : queueRunMessage(status);
   const target = actionQueue.targets.get(status.stepKey);
@@ -986,7 +1074,10 @@ function initActionQueue(catalog) {
   });
   byId('queueResume').addEventListener('click', () => {
     if (!byId('queueResume').disabled && profile?.characterId) {
-      void sendQueueCommand('resume', { resumeId: actionQueue.status.resumeId, characterId: profile.characterId });
+      const restartGame = actionQueue.status.state === 'game-already-open';
+      if (restartGame && !confirm(t('让游戏正常退出，再由工具启动并继续队列？'))) return;
+      void sendQueueCommand('resume', { resumeId: actionQueue.status.resumeId, characterId: profile.characterId,
+        ...(restartGame && { restartGame }) });
     }
   });
   if (!byId('queuePage').hidden) void pollQueueRun();
@@ -997,7 +1088,7 @@ async function startQueue(steps, repeat) {
   if (queueBusy() || queueStatusStale || !steps.length || !steps.every(queueCanRun)) return;
   const warning = queueForecast(steps, profile, catalog, actionQueue.targets).findIndex(estimate => estimate.blocked);
   if (warning >= 0 && !confirm(t('开工检查预计第 {step} 步会中断。仍要开始吗？', { step: warning + 1 }))) return;
-  actionQueue.status = { ...actionQueue.status, state: 'switching', step: 1 };
+  actionQueue.status = { state: 'switching', skills: actionQueue.status.skills, step: 1, plan: steps };
   await sendQueueCommand('start', { steps, character: profile.name, characterId: profile.characterId, repeat });
 }
 

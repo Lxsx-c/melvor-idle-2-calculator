@@ -7,6 +7,22 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<div class="page-backdrop" aria-hidden="true">
+  <div class="background-marks">
+    <span class="mark-ring mark-cool"></span><span class="mark-dash"></span>
+    <span class="mark-triangle mark-soft"></span><span class="mark-dot mark-cool"></span>
+    <span class="mark-ring"></span><span class="mark-dash mark-cool"></span>
+    <span class="mark-dot mark-soft"></span><span class="mark-triangle mark-cool"></span>
+    <span class="mark-dash"></span><span class="mark-dot mark-cool"></span>
+    <span class="mark-triangle mark-soft"></span><span class="mark-ring"></span>
+    <span class="mark-dash mark-cool"></span><span class="mark-dot"></span>
+    <span class="mark-diamond mark-cool"></span><span class="mark-dash"></span>
+    <span class="mark-chevron mark-cool"></span><span class="mark-dot mark-soft"></span>
+    <span class="mark-ring mark-cool"></span><span class="mark-triangle mark-cool"></span>
+    <span class="mark-dash"></span><span class="mark-chevron"></span>
+    <span class="mark-dot mark-soft mark-cool"></span><span class="mark-ring"></span>
+  </div>
+</div>
 <div class="top-bar">
   <div class="app-brand"><span class="brand-emblem" aria-hidden="true">M2</span><strong>梅尔沃放置 2</strong><span class="crumb-divider" aria-hidden="true">/</span><span id="activePage">挂机收益</span></div>
   <div class="top-bar-controls">
@@ -80,6 +96,9 @@
       </a>
       <a id="itemLookupLink" href="#item-lookup">
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg><span>物品检索</span>
+      </a>
+      <a id="feedbackCreditsLink" href="#feedback-credits" hidden>
+        <span class="credits-nav-icon" aria-hidden="true">♡</span><span>反馈鸣谢</span>
       </a>
     </nav>
     <div id="sacrificialAnvilSettings" hidden>
@@ -279,6 +298,8 @@
     <form id="combatOptions">
       <section class="panel">
         <div class="inputs">
+          <label>地点分类<select id="combatLocationFilter"></select></label>
+          <label class="check"><input id="combatIncludeQuestLocations" type="checkbox">包括任务地点</label>
           <label>战斗目标<select id="combatTarget" required></select></label>
           <label id="combatAreaField" hidden>战斗地点<select id="combatAreaChoice"></select></label>
           <label>击杀速度来源<select id="combatRateMode"><option value="observed">从存档计算</option><option value="manual">手动输入</option></select></label>
@@ -483,6 +504,7 @@
         <label>搜索资源或升级<input id="shopSearch" type="search" placeholder="例如铁锭、仓库、斧头"></label>
         <label>排列方式<select id="shopLayout"><option value="resource">按资源</option><option value="purchase">按购买项目</option></select></label>
         <label class="check"><input id="shopShortages" type="checkbox">只看有缺口</label>
+        <label class="check"><input id="shopUpgradesReady" type="checkbox" disabled>只看已解锁且等级达标</label>
         <button id="shopToQueue" type="button" disabled>将所选材料加入行动列队</button>
       </div>
       <p id="shopQueueStatus" class="muted" role="status"></p>
@@ -607,6 +629,10 @@
       </div>
       <p id="queueStatus" class="status muted" role="status" hidden></p>
       <progress id="queueProgress" max="1" hidden></progress>
+      <div id="queueRoundTiming" hidden>
+        <p id="queueRoundTimingText" class="muted"></p>
+        <progress id="queueRoundProgress" max="1" aria-describedby="queueRoundTimingText"></progress>
+      </div>
       <input id="queueDraft" type="hidden" value="[]">
       <input id="queueLibrary" type="hidden">
     </section>
@@ -702,6 +728,17 @@
       </div>
     </div>
   </div>
+  <div id="feedbackCreditsPage" hidden>
+    <header class="panel credits-hero">
+      <h1>反馈鸣谢</h1>
+      <p class="muted">感谢帮助发现问题、验证修复和改进工具的玩家</p>
+    </header>
+    <section class="panel credits-section">
+      <h2>反馈贡献者</h2>
+      <p id="feedbackCreditsEmpty" class="muted">名单将在确认后更新</p>
+      <ul id="feedbackCreditsList" class="credits-list" hidden></ul>
+    </section>
+  </div>
   </main>
 </div>
 <script src="vendor/opencc/cn2t.js"></script>
@@ -719,6 +756,7 @@
 <script src="shop.js"></script>
 <script src="quests.js"></script>
 <script src="item-lookup.js"></script>
+<script src="feedback-credits.js"></script>
 <script src="preferences.js"></script>
 <script src="choices.js"></script>
 <script src="desktop-account.js"></script>

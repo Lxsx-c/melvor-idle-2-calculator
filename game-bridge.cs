@@ -368,6 +368,7 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
                     CookingActionComponent c => TrackRecipes<ActiveCookingRecipe>(h => c.RecipeCreated += h, h => c.RecipeCreated -= h),
                     ArtisanActionComponent a => TrackRecipes<ActiveArtisanRecipe>(h => a.RecipeCreated += h, h => a.RecipeCreated -= h),
                     FiremakingActionComponent f => TrackRecipes<ActiveFiremakingRecipe>(h => f.RecipeCreated += h, h => f.RecipeCreated -= h),
+                    HerbloreActionComponent h => TrackRecipes<ActiveHerbloreRecipe>(handler => h.RecipeCreated += handler, handler => h.RecipeCreated -= handler),
                     _ => null
                 };
             }
@@ -529,16 +530,13 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
                 ? Start(game, action, () => { }, () => ReferenceEquals(action.CurrentAnimal, animal))
                 : "action-in-use";
         if (!CanUse(animal.Animal, animal.Animal.Location)) return "locked";
-        if (!ReferenceEquals(action.CurrentAnimal, animal))
+        if (!action.CanTrackAnimal(animal) && (animal.SelectedTrap is null || action.AutoSwapToNextTrap))
         {
-            if (!action.CanTrackAnimal(animal) && (animal.SelectedTrap is null || action.AutoSwapToNextTrap))
-            {
-                var trap = animal.CompatibleTraps.LastOrDefault(hasTrap);
-                if (trap is not null) animal.SelectTrap(trap);
-                else if (animal.SelectedTrap is null && animal.Animal.EnableTrapless) animal.EnableTrapless();
-            }
-            if (!action.CanTrackAnimal(animal)) return "hunting-trap";
+            var trap = animal.CompatibleTraps.LastOrDefault(hasTrap);
+            if (trap is not null) animal.SelectTrap(trap);
+            else if (animal.SelectedTrap is null && animal.Animal.EnableTrapless) animal.EnableTrapless();
         }
+        if (!action.CanTrackAnimal(animal)) return "hunting-trap";
         return Start(game, action, () =>
         {
             action.SelectLocation(animal.Location);

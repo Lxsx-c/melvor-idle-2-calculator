@@ -13,7 +13,7 @@ const queueItemName = id => gameName(catalog.items[id]) ?? t('未知物品');
 const queueToolSlotName = id => gameName(catalog.combatSlots?.[id]) ?? t('工具栏位');
 const productGoal = type => type === 'item' || type === 'owned';
 const materialGoal = type => type === 'spent' || type === 'remaining';
-const recipeGoalAvailable = target => ['Artisan', 'Cooking', 'Firemaking'].includes(target?.action.kind);
+const recipeGoalAvailable = target => ['Artisan', 'Cooking', 'Firemaking', 'Herblore'].includes(target?.action.kind);
 function queueGoalItems(type, target) {
   return productGoal(type) ? target?.action.outputItems ?? [] :
     materialGoal(type) ? [...new Set(target?.action.costs?.map(([id]) => id) ?? [])] : [];
@@ -576,8 +576,10 @@ function showQueueRun() {
   byId('queueNative').hidden = !available;
   byId('queueWebNote').hidden = !webMode;
   byId('queueBridgeUnavailable').hidden = webMode || available || actionQueue.status.state !== 'unavailable';
-  byId('queueCancel').hidden = !queueBusy();
-  byId('queueCancel').disabled = queueCommandPending || ['cancelling', 'restarting'].includes(actionQueue.status.state);
+  for (const id of ['queueCancel', 'queueCancelKeep']) {
+    byId(id).hidden = webMode || !queueBusy();
+    byId(id).disabled = queueCommandPending || ['cancelling', 'restarting'].includes(actionQueue.status.state);
+  }
   const status = actionQueue.status;
   const wrongCharacter = status.resumeCharacterId && status.resumeCharacterId !== profile?.characterId;
   byId('queueResume').textContent = t(status.state === 'game-already-open' ? '重启游戏并继续队列' : '继续上一轮挂机');
@@ -946,9 +948,15 @@ function localizeActionQueue(skill = byId('queueSkill').value, category = byId('
 
 function initActionQueue(catalog) {
   actionQueue.targets = queueTargets(catalog);
+  const oldAgilityKeys = new Map();
+  for (const [key, target] of actionQueue.targets) {
+    const oldKey = 'Agility:' + target.id;
+    if (target.skill === 'Agility' && !oldAgilityKeys.has(oldKey)) oldAgilityKeys.set(oldKey, key);
+  }
   const readSteps = steps => Array.isArray(steps) ? steps.slice(0, maxQueueSteps).filter(step =>
     typeof step?.key === 'string' && (step.minutes === null || validQueueMinutes(step.minutes)))
-    .map(({ key, minutes, goal, loadout }) => ({ key, minutes, ...(goal && { goal }),
+    .map(({ key, minutes, goal, loadout }) => ({
+      key: actionQueue.targets.has(key) ? key : oldAgilityKeys.get(key) ?? key, minutes, ...(goal && { goal }),
       ...(Array.isArray(loadout) && { loadout: loadout.slice(0, 32).filter(row =>
         typeof row?.slot === 'string' && (row.item === null || typeof row.item === 'string')) }) })) : [];
   let library;
@@ -1078,6 +1086,9 @@ function initActionQueue(catalog) {
   });
   byId('queueCancel').addEventListener('click', () => {
     if (queueBusy() && !queueCommandPending) void sendQueueCommand('cancel');
+  });
+  byId('queueCancelKeep').addEventListener('click', () => {
+    if (queueBusy() && !queueCommandPending) void sendQueueCommand('cancel-keep');
   });
   byId('queueResume').addEventListener('click', () => {
     if (!byId('queueResume').disabled && profile?.characterId) {

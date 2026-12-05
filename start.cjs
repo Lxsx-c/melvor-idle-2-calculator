@@ -200,9 +200,14 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   }
   const canInstall = process.platform === 'win32' && typeof fetch === 'function';
   const directTargets = new Map(catalog.xpActions.filter(action => directQueueSkills.includes(action.skill))
-    .map(action => [action.id, { skill: action.skill, target: 'MelvorBase:' + action.recipe,
+    .map(action => [action.id, { key: action.id, skill: action.skill, target: 'MelvorBase:' + action.recipe,
       ...(action.kind === 'Agility' && { path: 'MelvorBase:' + action.path }), items: action.outputItems,
-      materials: action.costs?.map(([id]) => id), crafting: ['Artisan', 'Cooking', 'Firemaking'].includes(action.kind) }]));
+      materials: action.costs?.map(([id]) => id), crafting: ['Artisan', 'Cooking', 'Firemaking', 'Herblore'].includes(action.kind) }]));
+  for (const definition of directTargets.values()) {
+    if (definition.skill !== 'Agility') continue;
+    const oldKey = 'Agility:' + definition.target.slice('MelvorBase:'.length);
+    if (!directTargets.has(oldKey)) directTargets.set(oldKey, definition);
+  }
   catalog.queueSkills = directQueueSkills;
   const gameBridge = process.platform === 'win32' &&
     (!standalone || path.basename(source).toLowerCase() === 'melvor2.exe') &&
@@ -502,7 +507,9 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
           request.headers['x-calculator-action-runner'] !== '1') return json(response, { state: 'failed' }, 403);
       return (async () => {
         try {
-          if (route === 'action-runner/cancel') actionRunner.cancel();
+          if (route === 'action-runner/cancel' || route === 'action-runner/cancel-keep') {
+            actionRunner.cancel({ keepAction: route === 'action-runner/cancel-keep' });
+          }
           else if (route === 'action-runner/resume') {
             const data = await readAccountJson(request);
             if (typeof data?.characterId !== 'string' || !/^[a-f0-9]{32}$/i.test(data.characterId)) throw new Error('character-not-found');

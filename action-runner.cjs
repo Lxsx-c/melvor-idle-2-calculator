@@ -65,7 +65,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           return { slot: slot.id, item };
         });
       }
-      return { key: step.key, skill, target, ...(path && { path }), minutes: step.minutes,
+      return { key: definition.key ?? step.key, skill, target, ...(path && { path }), minutes: step.minutes,
         ...(goal && { goal }), ...(loadout?.length && { loadout }) };
     });
   }
@@ -223,8 +223,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         } finally {
           if (mayOwnAction) {
             if (signal.aborted) setStatus('cancelling', runStep);
-            // On user cancel, keep the in-game action running instead of stopping it.
-            const result = await bridge.send('stop', signal.aborted ? { lease, keep: true } : { lease },
+            const keep = signal.reason?.keepAction === true;
+            const result = await bridge.send('stop', keep ? { lease, keep } : { lease },
               AbortSignal.timeout(5000), 4500)
               .catch(() => 'bridge-unavailable');
             if (signal.aborted && result !== 'stopped' && result !== 'action-changed') {
@@ -290,7 +290,9 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
       if (controller || restartTask) throw new Error('busy');
       return launch(normalizeSteps(steps, character), character, repeat, characterId, saveHash);
     },
-    cancel() { controller?.abort(); }
+    cancel({ keepAction = false } = {}) {
+      controller?.abort({ keepAction });
+    }
   };
 }
 

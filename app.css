@@ -851,6 +851,28 @@ td .xp-progress { min-width: 10rem; }
 .queue-duration input { width: 5.5rem; text-align: center; }
 .queue-eta { display: block; color: var(--muted); margin-block-start: 4px; }
 .queue-plan-control { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.mastery-controls label:first-of-type { min-width: 9rem; }
+.mastery-controls > #masterySummary { flex: 0 0 auto; margin-left: auto; align-self: end; white-space: nowrap; }
+.mastery-tier { margin-block: .8rem; }
+.mastery-tier summary { cursor: pointer; font-weight: 600; padding-block: .35rem; }
+/* 滚动表格（经验收益明细表同款）：吸顶表头，六档以分组标题行分隔。
+   容器高度随视口自适应（减去导航/标题/工具栏的约 15rem），矮视口回落到 30rem 下限。 */
+.mastery-scroll { max-block-size: max(30rem, calc(100vh - 15rem)); }
+.mastery-scroll table { margin-top: 0; }
+.mastery-scroll thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); box-shadow: 0 1px var(--line); }
+.mastery-tier-row th { text-align: start; font-weight: 600; background: var(--panel); box-shadow: 0 1px var(--line); cursor: pointer; user-select: none; }
+.mastery-tier-row-inner { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
+.mastery-arrow { inline-size: 1rem; text-align: center; }
+/* 任务表格与产线/列队页的表格风格一致：首列左对齐可换行，进度/状态窄列居中。 */
+.mastery-table td:first-child { text-align: start; white-space: normal; min-width: 14rem; }
+.mastery-table td:nth-child(2), .mastery-table td:nth-child(3) { white-space: nowrap; }
+.mastery-row[data-done] { color: var(--muted); }
+.mastery-row .mastery-status { color: var(--muted); }
+.mastery-row[data-plannable] .mastery-status { color: var(--accent, #3a9); font-weight: 600; }
+.mastery-actions { text-align: end; white-space: normal; }
+.mastery-actions small { display: block; max-width: 16rem; white-space: normal; }
+.mastery-actions button { margin-left: auto; }
+.mastery-progress { font-variant-numeric: tabular-nums; }
 .feedback-dialog .theme-heading, .production-detail-heading, .feedback-actions {
   display: flex;
   flex-wrap: wrap;

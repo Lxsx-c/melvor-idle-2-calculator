@@ -95,7 +95,10 @@ function makeCombatTargets(data, items, attacks) {
       options: (stage.Enemies ?? []).map(({ Enemy, Weight }) => ({ enemy: enemies.get(localId(Enemy)), weight: Weight }))
     }))
   }));
-  return { combatTargets, combatDungeons, combatAreaOrder, combatAreaCategories };
+  // 全部敌人的名字表（含不在开放区域的副本 Boss），供精通任务显示敌人名。
+  return { combatTargets, combatDungeons, combatAreaOrder, combatAreaCategories,
+    combatEnemyNames: Object.fromEntries([...enemies.values()].map(enemy =>
+      [localId(enemy.id), { name: enemy.name }])) };
 }
 
 function persistentModifiers(bonuses) {
@@ -363,6 +366,7 @@ function makeCatalog(data) {
       const action = {
         id: skill + ':' + recipe.Id, recipe: recipe.Id, name: recipe.DisplayName, area: area?.DisplayName, skill, kind,
         category: localId(recipe.Category), subcategory: localId(recipe.Subcategory), location: localId(recipe.Location),
+        goalCategories: (recipe.GoalCategories ?? []).map(id => localId(id)),
         requirementGroups: requirementGroups(area, recipe), seconds: recipe.BaseInterval / 1000,
         steps: Math.max(1, recipe.Steps ?? 1), baseXp: recipe.BaseExperience, costs: [], rewards: [], cash: 0
       };
@@ -448,6 +452,10 @@ function makeCatalog(data) {
           action.rareChance = recipe.BaseRareLootChance;
           action.common = weighted(recipe.CommonDropTable);
           action.rare = weighted(recipe.RareDropTable);
+          // 主产物：普通掉落表中权重最高的物品。偷窃任务按"产出主产物数"近似扒窃次数，
+          // 队列的产出目标校验要求物品在 outputItems 内，因此在此显式建表。
+          const thievingMain = [...(action.common ?? [])].sort((a, b) => b[2] - a[2])[0];
+          action.outputItems = thievingMain ? [thievingMain[0]] : [];
           action.completion = weighted(recipe.CompletionDropTable ?? []);
           action.heistBonuses = (recipe.HeistBonuses ?? []).flatMap(id => {
             const row = heistBonuses.get(localId(id));
@@ -575,15 +583,48 @@ function makeCatalog(data) {
   });
   const registered = (entries = []) => new Set(entries.map(({ Id }) => localId(Id)));
   const points = new Map(objects.MasteryGuildCategory.map(row => [row.Id, row.BasePoints]));
+  const subcategoryNames = new Map((objects.RecipeSubcategory ?? []).map(row => [row.Id, row.DisplayName]));
+  const recipeCategoryNames = new Map((objects.RecipeCategory ?? []).map(row => [row.Id, row.DisplayName]));
+  const goalCategoryNames = new Map((objects.RecipeGoalCategory ?? []).map(row => [row.Id, row.DisplayName]));
+  const techniqueNames = new Map((objects.AgilityTechnique ?? []).map(row => [row.Id, row.DisplayName]));
   function masteryDescription(guild) {
     const taskIds = registered(guild.MasteryGuildTasks);
     const rankIds = registered(guild.MasteryGuildRanks);
     const bonusIds = registered(guild.MasteryGuildBonuses);
     return {
       tasks: objects.MasteryGuildTask.filter(task => taskIds.has(task.Id)).map(task => ({
-        id: task.Id, points: points.get(localId(task.Category)) ?? 0,
+        id: task.Id, points: points.get(localId(task.Category)) ?? 0, tier: localId(task.Category),
         goal: task.Goal?.Data.Id, max: task.Goal?.Data.MaxProgress, linked: localId(task.LinkedTask),
-        condition: task.ConditionGoal, trigger: !!task.TriggerGoal
+        type: task.Goal ? localId(task.Goal.Type) : null,
+        recipe: task.Goal?.Data?.Recipe ? localId(task.Goal.Data.Recipe) : null,
+        category: task.Goal?.Data?.Category ? localId(task.Goal.Data.Category) : null,
+        categoryName: task.Goal?.Data?.Category ? recipeCategoryNames.get(localId(task.Goal.Data.Category)) : null,
+        goalCategory: task.Goal?.Data?.GoalCategory ? localId(task.Goal.Data.GoalCategory) : null,
+        goalCategoryName: task.Goal?.Data?.GoalCategory ? goalCategoryNames.get(localId(task.Goal.Data.GoalCategory)) : null,
+        item: task.Goal?.Data?.Item ? localId(task.Goal.Data.Item) : null,
+        animal: task.Goal?.Data?.Animal ? localId(task.Goal.Data.Animal) : null,
+        enemy: task.Goal?.Data?.Enemy ? localId(task.Goal.Data.Enemy) : null,
+        style: task.Goal?.Data?.PlayerCombatStyle ? localId(task.Goal.Data.PlayerCombatStyle) : null,
+        minDamage: task.Goal?.Data?.MinDamage ?? null,
+        timeMs: task.Goal?.Data?.TimeMS ?? null,
+        effect: (task.Goal?.Data?.Effect ?? task.Goal?.Data?.CombatEffect) ?
+          localId(task.Goal.Data.Effect ?? task.Goal.Data.CombatEffect) : null,
+        potionGroup: task.Goal?.Data?.PotionGroup ? localId(task.Goal.Data.PotionGroup) : null,
+        potency: task.Goal?.Data?.Potency ? localId(task.Goal.Data.Potency) : null,
+        location: task.Goal?.Data?.Location ? localId(task.Goal.Data.Location) : null,
+        currency: task.Goal?.Data?.Currency ? localId(task.Goal.Data.Currency) : null,
+        subcategory: task.Goal?.Data?.Subcategory ? localId(task.Goal.Data.Subcategory) : null,
+        // 药水组任务的组 id 与配方子类别同表同名，复用其显示名（"伐木药水"等）。
+        subcategoryName: task.Goal?.Data?.Subcategory ? subcategoryNames.get(localId(task.Goal.Data.Subcategory)) :
+          (task.Goal?.Data?.PotionGroup ? subcategoryNames.get(localId(task.Goal.Data.PotionGroup)) : null),
+        hasConditions: !!task.Goal?.Data?.Conditions?.length,
+        condition: task.ConditionGoal, conditionType: task.ConditionGoal ? localId(task.ConditionGoal.Type) : null,
+        conditionItem: task.ConditionGoal?.Data?.Item ? localId(task.ConditionGoal.Data.Item) : null,
+        conditionValue: task.ConditionGoal?.Data?.Value ?? task.ConditionGoal?.Data?.Level ?? null,
+        conditionTechnique: task.ConditionGoal?.Data?.Technique ? localId(task.ConditionGoal.Data.Technique) : null,
+        conditionTechniqueName: task.ConditionGoal?.Data?.Technique ?
+          techniqueNames.get(localId(task.ConditionGoal.Data.Technique)) : null,
+        trigger: !!task.TriggerGoal
       })),
       ranks: objects.MasteryGuildRank.filter(rank => rankIds.has(rank.Id))
         .sort((a, b) => a.PointPercentRequired - b.PointPercentRequired)

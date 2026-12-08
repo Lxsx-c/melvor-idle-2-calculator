@@ -229,7 +229,7 @@ function readAstrologyNodes(reader) {
   return unlocked;
 }
 
-function readMastery(components, levels, description, unlockedPets, astrologyNodes, constellations) {
+function readMastery(components, levels, description, unlockedPets, astrologyNodes, constellations, tasks = null) {
   const reader = components?.get('MasteryGuild');
   if (!description || !reader) return [];
   if (reader.byte()) reader.string();
@@ -250,33 +250,50 @@ function readMastery(components, levels, description, unlockedPets, astrologyNod
   }
   const minor = astrologyNodes.filter(id => constellations.some(row => row.minorNodes.includes(id)));
   const major = astrologyNodes.filter(id => !minor.includes(id));
-  function conditionMet(condition) {
-    if (!condition) return true;
+  function conditionState(condition) {
+    if (!condition) return { met: true, current: null, target: null };
     const { Type, Data } = condition;
-    if (Type === 'MelvorBase:Level') return (levels[localId(Data.Component.Entity)] ?? 0) >= Data.Level;
-    if (Type === 'MelvorBase:PetUnlocked') return unlockedPets.includes(localId(Data.Pet));
+    if (Type === 'MelvorBase:Level') {
+      const current = levels[localId(Data.Component.Entity)] ?? 0;
+      return { met: current >= Data.Level, current, target: Data.Level };
+    }
+    if (Type === 'MelvorBase:PetUnlocked') {
+      return { met: unlockedPets.includes(localId(Data.Pet)), current: null, target: null };
+    }
     if (Type === 'MelvorBase:AstrologyMinorNodeUnlockCount') {
       const row = constellations.find(row => row.recipe === localId(Data.Constellation));
-      return (row?.minorNodes.filter(id => minor.includes(id)).length ?? 0) >= Data.Count;
+      const current = row?.minorNodes.filter(id => minor.includes(id)).length ?? 0;
+      return { met: current >= Data.Count, current, target: Data.Count };
     }
     if (Type === 'MelvorBase:AstrologyMajorNodeUnlockCount') {
       const row = constellations.find(row => row.recipe === localId(Data.Constellation));
-      return (row?.majorNodes.filter(id => major.includes(id)).length ?? 0) >= Data.Count;
+      const current = row?.majorNodes.filter(id => major.includes(id)).length ?? 0;
+      return { met: current >= Data.Count, current, target: Data.Count };
     }
-    if (Data.Statistic === 'MelvorBase:AstrologyTotalMinorNodesUnlocked') return minor.length >= Data.Value;
-    if (Data.Statistic === 'MelvorBase:AstrologyTotalMajorNodesUnlocked') return major.length >= Data.Value;
+    if (Data.Statistic === 'MelvorBase:AstrologyTotalMinorNodesUnlocked') {
+      return { met: minor.length >= Data.Value, current: minor.length, target: Data.Value };
+    }
+    if (Data.Statistic === 'MelvorBase:AstrologyTotalMajorNodesUnlocked') {
+      return { met: major.length >= Data.Value, current: major.length, target: Data.Value };
+    }
     const buffer = regions.get(Data.Statistic);
-    if (buffer && Type === 'MelvorBase:ValueStatistic') return new SaveCursor(buffer).double() >= Data.Value;
+    if (buffer && Type === 'MelvorBase:ValueStatistic') {
+      const current = new SaveCursor(buffer).double();
+      return { met: current >= Data.Value, current, target: Data.Value };
+    }
     const key = Data.Item ?? Data.Event ?? Data.Species ?? Data.Animal ?? Data.Course ?? Data.Master;
-    if (buffer && key) {
+    if (key) {
+      // 统计未在存档中初始化（从未进行过该行动）时按 0 计，仍显示目标值。
+      if (!buffer) return { met: false, current: 0, target: Data.Value };
       const stat = new SaveCursor(buffer);
       const count = stat.count();
       for (let i = 0; i < count; i++) {
         const value = stat.double();
-        if (stat.string() === key) return value >= Data.Value;
+        if (stat.string() === key) return { met: value >= Data.Value, current: value, target: Data.Value };
       }
+      return { met: false, current: 0, target: Data.Value };
     }
-    return false;
+    return { met: false, current: null, target: null };
   }
   const total = description.tasks.reduce((sum, task) => sum + task.points, 0);
   let earned = 0;
@@ -291,9 +308,15 @@ function readMastery(components, levels, description, unlockedPets, astrologyNod
   }
   for (const task of description.tasks) {
     const state = saved.get(task.id);
+    const progress = task.goal ? progressFor(task) : 0;
     const complete = !task.goal || (state?.goal?.id === task.goal && state.goal.complete) ||
-      progressFor(task) >= task.max;
-    if (complete && conditionMet(task.condition) && (!task.trigger || state?.triggered)) earned += task.points;
+      progress >= task.max;
+    const condition = conditionState(task.condition);
+    if (complete && condition.met && (!task.trigger || state?.triggered)) earned += task.points;
+    if (tasks) tasks.push({ id: task.id, progress, complete: task.goal ? complete : condition.met,
+      conditionMet: condition.met, triggered: !!state?.triggered,
+      ...(condition.current != null && condition.target != null &&
+        { conditionProgress: { current: condition.current, target: condition.target } }) });
   }
   return description.ranks.filter(rank => earned >= Math.ceil(total * rank.percent)).map(rank => rank.id);
 }
@@ -670,9 +693,13 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
     }
   }
   const ranks = {};
+  const masteryTasks = {};
   for (const [skill, description] of Object.entries(mastery)) {
     try {
-      ranks[skill] = readMastery(componentsFor(skill), levels, description, unlockedPets, astrologyNodes, constellations);
+      const tasks = [];
+      ranks[skill] = readMastery(componentsFor(skill), levels, description, unlockedPets,
+        astrologyNodes, constellations, tasks);
+      masteryTasks[skill] = tasks;
     } catch {
       onWarning('mastery', skill);
     }
@@ -680,6 +707,7 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
   return {
     ...header, levels, skillXp, equipped, skillToolbelt, cookingCharges, ...inventory, ...readShopPurchases(shopReader),
     dungeonCompletions, slayerCompletions, slayerTasks, astrologyNodes, fishingPriorities, recipeStatistics, unlockedPets, ranks, combat,
+    masteryTasks,
     questProgress, bonfire,
     xpSkillState,
     currencies: readCurrencies(bankComponents.get('Wallet'), header.currencies),

@@ -138,7 +138,7 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
   for (const dungeon of catalog.combatDungeons ?? []) {
     dungeon.names = label(dungeon.name, otherDungeons.get(dungeon.id), dungeon.id.slice('Dungeon:'.length));
   }
-  for (const key of ['combatSlots', 'combatSpells', 'statisticSubjects', 'combatAreaCategories']) {
+  for (const key of ['combatSlots', 'combatSpells', 'statisticSubjects', 'combatAreaCategories', 'combatEnemyNames']) {
     for (const [id, record] of Object.entries(catalog[key] ?? {})) {
       record.names = label(record.name, alternatives.catalog?.[key]?.[id]?.name, id);
     }
@@ -146,6 +146,18 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
   for (const key of ['weaponTypes', 'stances', 'styles', 'attributes', 'names', 'prayers']) {
     for (const [id, record] of Object.entries(catalog.combatModel[key])) {
       record.names = label(record.name, alternatives.catalog?.combatModel?.[key]?.[id]?.name, id);
+    }
+  }
+  // 精通任务的类别/子类别/技巧名（"石制装备""战斗药水"等），按原文走游戏 po 翻译。
+  for (const guild of Object.values(catalog.mastery ?? {})) {
+    for (const task of guild.tasks) {
+      for (const key of ['categoryName', 'goalCategoryName', 'subcategoryName', 'conditionTechniqueName']) {
+        const name = task[key];
+        if (name && !hasChinese(name)) {
+          const localized = chineseLabel(name, undefined);
+          if (localized) task[key] = localized;
+        }
+      }
     }
   }
   const otherGroups = new Map((alternatives.shop?.groups ?? []).map(group => [group.id, group.name]));
@@ -177,6 +189,15 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
   for (const quest of catalog.questGuide.quests) quest.names = label(quest.name, otherQuests.get(quest.id), quest.id);
   for (const [ref, record] of Object.entries(catalog.questGuide.names)) {
     record.names = label(record.name, otherGuide?.names[ref]?.name, ref.slice(ref.indexOf(':') + 1));
+  }
+  for (const tasks of Object.values(catalog.mastery ?? {})) {
+    for (const task of tasks.tasks) {
+      if (task.subcategoryName) task.subcategoryNames = label(task.subcategoryName, undefined, task.subcategory);
+      if (task.categoryName) task.categoryNames = label(task.categoryName, undefined, task.category);
+      if (task.goalCategoryName) task.goalCategoryNames = label(task.goalCategoryName, undefined, task.goalCategory);
+      if (task.conditionTechniqueName) task.conditionTechniqueNames =
+        label(task.conditionTechniqueName, undefined, task.conditionTechnique);
+    }
   }
   const englishByChinese = new Map();
   const addReverseLabels = names => {
